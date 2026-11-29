@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-29
+
 ### Fixed
 
 - Context compaction no longer separates parallel tool calls from their results, which strict servers rejected.
