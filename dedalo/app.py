@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from dedalo import compiler, history, i18n, llms, mcp_server, pycompile, runtime, sandbox, scheduler, secrets, store, templates
+from dedalo import __version__, compiler, history, i18n, llms, mcp_server, pycompile, runtime, sandbox, scheduler, secrets, store, templates
 from dedalo.i18n import tr
 from dedalo.security import (
     BodyLimitMiddleware,
@@ -74,7 +74,7 @@ async def lifespan(app: FastAPI):
     await sched.stop()
 
 
-app = FastAPI(title=tr('Dédalo Standalone'), version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=tr('Dédalo Standalone'), version=__version__, lifespan=lifespan)
 
 # Sin CORS: la interfaz se sirve desde el mismo origen que la API. Para evitar DNS rebinding y CSRF
 # se valida la cabecera Host (DEDALO_ALLOWED_HOSTS, separada por comas; admite "*.dominio" y "*").
@@ -168,7 +168,7 @@ def health_endpoint() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "dedalo",
-        "version": "0.1.0",
+        "version": __version__,
         "mode": "headless" if HEADLESS else "full",
         "scheduler": sched._running,
     }
