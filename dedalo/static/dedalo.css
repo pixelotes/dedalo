@@ -371,6 +371,8 @@ select {
 .flow-title { font-size: 0.85rem; font-weight: 600; }
 .flow-meta { font-size: 0.72rem; color: var(--text-muted); font-family: var(--mono); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.flows-chips { margin-bottom: 0; }
+.flows-chips:empty { display: none; }
 .flow-group-content { display: flex; flex-direction: column; gap: 8px; }
 .flow-group-auto .category-head-title { color: var(--cat-output); }
 .flow-group-tool .category-head-title { color: var(--cat-tool); }

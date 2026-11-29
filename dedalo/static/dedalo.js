@@ -679,17 +679,46 @@ function loadFlowGroupsCollapsed() {
   }
 }
 
+// Etiquetas por las que se puede filtrar la lista: las mismas que los chips de cada tarjeta.
+const FLOW_TAGS = {
+  agent: (fl) => !!fl.agent,
+  calls: (fl) => (fl.calls || []).length > 0,
+  used_by: (fl) => (fl.used_by || []).length > 0,
+};
+const flowTagFilter = new Set();
+
+function renderFlowTagChips() {
+  const box = $('flowsChips');
+  if (!box) return;
+  box.innerHTML = '';
+  Object.entries(FLOW_TAGS).forEach(([tag, has]) => {
+    const count = state.flows.filter(has).length;
+    if (!count) flowTagFilter.delete(tag);  // la etiqueta ya no existe: no dejar un filtro invisible
+    if (!count) return;
+    const chip = document.createElement('button');
+    chip.className = 'chip' + (flowTagFilter.has(tag) ? ' active' : '');
+    chip.textContent = `${t(`flows.tag_${tag}`)} ${count}`;
+    chip.onclick = () => {
+      if (!flowTagFilter.delete(tag)) flowTagFilter.add(tag);
+      renderFlowsList();
+    };
+    box.appendChild(chip);
+  });
+}
+
 function renderFlowsList() {
   const list = $('flowsList');
   list.innerHTML = '';
+  renderFlowTagChips();
   if (!state.flows.length) {
     list.innerHTML = `<p class="hint">${t('flows.empty')}</p>`;
     return;
   }
 
   const query = (($('flowsFilter') && $('flowsFilter').value) || '').trim().toLowerCase();
-  const matches = (fl) => !query
-    || [fl.name, fl.id, fl.description, fl.tool_name].some((v) => String(v || '').toLowerCase().includes(query));
+  const matches = (fl) => (!query
+    || [fl.name, fl.id, fl.description, fl.tool_name].some((v) => String(v || '').toLowerCase().includes(query)))
+    && [...flowTagFilter].every((tag) => FLOW_TAGS[tag](fl));
   const shown = state.flows.filter(matches);
   if (!shown.length) {
     list.innerHTML = `<p class="hint">${t('flows.no_match')}</p>`;
@@ -701,7 +730,7 @@ function renderFlowsList() {
     // Un grupo desconocido (servidor más nuevo que la interfaz) cae en "manual" para no perder flujos.
     const flows = shown.filter((fl) => (FLOW_GROUPS.includes(fl.group) ? fl.group : 'manual') === group);
     if (!flows.length) return;
-    const isCollapsed = !query && !!collapsed[group];
+    const isCollapsed = !query && !flowTagFilter.size && !!collapsed[group];
 
     const block = document.createElement('div');
     block.className = `category-block flow-group flow-group-${group}${isCollapsed ? ' collapsed' : ''}`;
