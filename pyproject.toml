@@ -1,6 +1,6 @@
 [project]
 name = "dedalo"
-version = "0.1.0"
+version = "0.1.1"
 description = "Dédalo · Ultralight visual workflows that compile to plain Python"
 readme = "README.md"
 license = { file = "LICENSE" }

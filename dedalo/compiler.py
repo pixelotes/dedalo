@@ -24,6 +24,10 @@ _compile_source = compile
 VERSION = 1
 MCP_START_NODE = "input.mcp"
 RETURN_NODE = "output.return"
+# Nodos que ejecutan otros flujos guardados: el script standalone no puede incluirlos.
+FLOW_CALL_NODES = ("input.subflows", "tool.flow")
+# Nodos con bucle ReAct (el modelo decide qué herramienta llamar): un flujo con uno de ellos es un "agente".
+AGENT_LOOP_NODES = ("transform.harness", "transform.coder")
 PORTS = ("ok", "error")
 FAN_IN_POLICIES = ("all", "any")
 
@@ -2520,7 +2524,7 @@ def compile_standalone(graph: Graph) -> str:
     errors = validate(graph)
     if errors:
         raise GraphError(errors)
-    if any(n.type in ("input.subflows", "tool.flow") for n in graph.nodes):
+    if any(n.type in FLOW_CALL_NODES for n in graph.nodes):
         raise GraphError([tr("Sub-flows are not supported in the standalone export yet")])
 
     order = _topological_order(graph)
@@ -2784,6 +2788,7 @@ def compile_standalone(graph: Graph) -> str:
         "    )",
         "    parser.add_argument(",
         '        "--json",',
+        '        "-j",',
         '        action="store_true",',
         '        help="Shows the full result of the flow as structured JSON.",',
         "    )",
