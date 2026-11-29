@@ -87,3 +87,46 @@ def test_internal_errors_do_not_leak_details(monkeypatch):
     res = TestClient(app).post("/api/flow", json={"id": "x", "graph": {"nodes": [], "edges": []}, "meta": {}})
     assert res.status_code == 500
     assert "interna" not in res.text and "logs" in res.text
+
+
+def _graph(d, fid, nodes, schedule=""):
+    (d / f"{fid}.json").write_text(json.dumps({"nodes": nodes}))
+    (d / f"{fid}.meta.json").write_text(json.dumps({"name": fid, "schedule": schedule, "updated_at": 1}))
+
+
+def test_list_flows_groups_and_roles(flows_dir):
+    _graph(flows_dir, "report", [{"id": "s", "type": "input.subflows", "config": {"flows": "News, weather\nnews"}}], schedule="0 7 * * *")
+    _graph(flows_dir, "news", [{"id": "w", "type": "input.webhook", "config": {}}])  # el webhook solo lee el payload
+    _graph(flows_dir, "weather", [], schedule="0 6 * * *")
+    _graph(flows_dir, "hook", [{"id": "w", "type": "input.webhook", "config": {}}])
+    _graph(flows_dir, "greet", [{"id": "m", "type": "input.mcp", "config": {"tool_name": "say_hi"}}])
+    _graph(flows_dir, "plain-tool", [{"id": "m", "type": "input.mcp", "config": {}}], schedule="0 1 * * *")
+    _graph(
+        flows_dir,
+        "helper",
+        [{"id": "h", "type": "transform.harness", "config": {}}, {"id": "t", "type": "tool.flow", "config": {"flow": "greet"}}],
+    )
+    _graph(flows_dir, "loner", [{"id": "a", "type": "transform.agent", "config": {}}])
+
+    by_id = {f["id"]: f for f in store.list_flows()}
+    assert {fid: f["group"] for fid, f in by_id.items()} == {
+        "report": "auto", "news": "piece", "weather": "auto", "hook": "auto",
+        "greet": "tool", "plain-tool": "tool", "helper": "manual", "loner": "manual",
+    }
+    assert by_id["report"]["calls"] == ["news", "weather"]
+    assert by_id["news"]["used_by"] == ["report"] and by_id["weather"]["used_by"] == ["report"]
+    assert by_id["greet"]["used_by"] == ["helper"]
+    assert (by_id["greet"]["tool_name"], by_id["plain-tool"]["tool_name"], by_id["news"]["tool_name"]) == ("say_hi", "plain-tool", "")
+    assert [fid for fid, f in by_id.items() if f["agent"]] == ["helper"]  # transform.agent es una sola llamada
+    assert {fid for fid, f in by_id.items() if f["export_py"] != "ok"} == {"report", "helper"}
+
+
+def test_list_flows_used_by_follows_other_flows(flows_dir):
+    """`used_by` depende de otros ficheros: no puede quedarse en la caché del flujo llamado."""
+    _graph(flows_dir, "news", [])
+    assert store.list_flows()[0]["group"] == "manual"
+    _graph(flows_dir, "report", [{"id": "s", "type": "input.subflows", "config": {"flows": "news"}}])
+    assert {f["id"]: f["group"] for f in store.list_flows()} == {"news": "piece", "report": "manual"}
+    (flows_dir / "report.json").unlink()
+    (flows_dir / "report.meta.json").unlink()
+    assert store.list_flows()[0]["used_by"] == []

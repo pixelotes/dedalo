@@ -406,6 +406,7 @@ function setupEvents() {
   if ($('btnSaveLlmProfile')) $('btnSaveLlmProfile').onclick = addLlmProfile;
   $('btnSaveConfig').onclick = saveConfig;
 
+  if ($('flowsFilter')) $('flowsFilter').addEventListener('input', () => renderFlowsList());
   if ($('paletteSearch')) {
     $('paletteSearch').addEventListener('input', () => renderPalette());
   }
@@ -668,6 +669,16 @@ async function saveConfig() {
 // Renderizado de la Barra Lateral: Flujos, Nodos, Secretos
 // ---------------------------------------------------------------------------
 
+const FLOW_GROUPS = ['auto', 'tool', 'piece', 'manual'];
+
+function loadFlowGroupsCollapsed() {
+  try {
+    return JSON.parse(localStorage.getItem('dedalo_flow_groups_collapsed') || '{}') || {};
+  } catch (e) {
+    return {};
+  }
+}
+
 function renderFlowsList() {
   const list = $('flowsList');
   list.innerHTML = '';
@@ -676,87 +687,154 @@ function renderFlowsList() {
     return;
   }
 
-  state.flows.forEach((fl) => {
-    const card = document.createElement('div');
-    card.className = 'flow-card' + (fl.id === state.graph.name ? ' active' : '');
-    card.onclick = () => {
-      document.querySelectorAll('.flow-card').forEach((c) => c.classList.remove('active'));
-      card.classList.add('active');
-      document.querySelectorAll('.node').forEach((n) => n.classList.remove('selected'));
-      state.selectedNodeId = null;
-      state.activeInspector = 'flow';
-      if (fl.id === state.graph.name) {
-        renderInspector();
-        return;
-      }
-      withUnsavedCheck(() => openFlow(fl.id));
-    };
+  const query = (($('flowsFilter') && $('flowsFilter').value) || '').trim().toLowerCase();
+  const matches = (fl) => !query
+    || [fl.name, fl.id, fl.description, fl.tool_name].some((v) => String(v || '').toLowerCase().includes(query));
+  const shown = state.flows.filter(matches);
+  if (!shown.length) {
+    list.innerHTML = `<p class="hint">${t('flows.no_match')}</p>`;
+    return;
+  }
 
-    const isEnabled = fl.enabled !== false;
-    const badgeClass = isEnabled ? 'badge-active' : 'badge-paused';
-    const badgeText = isEnabled ? t('flows.active') : t('flows.paused');
+  const collapsed = loadFlowGroupsCollapsed();
+  FLOW_GROUPS.forEach((group) => {
+    // Un grupo desconocido (servidor más nuevo que la interfaz) cae en "manual" para no perder flujos.
+    const flows = shown.filter((fl) => (FLOW_GROUPS.includes(fl.group) ? fl.group : 'manual') === group);
+    if (!flows.length) return;
+    const isCollapsed = !query && !!collapsed[group];
 
-    const schedText = fl.schedule ? `⏰ ${fl.schedule}` : t('flows.manual');
-    const nextText = fl.next_run ? `<span class="hint-inline">(${fl.next_run.slice(11, 16)})</span>` : '';
+    const block = document.createElement('div');
+    block.className = `category-block flow-group flow-group-${group}${isCollapsed ? ' collapsed' : ''}`;
 
-    const info = document.createElement('div');
-    info.className = 'flow-info';
-    info.innerHTML = `
-      <span class="flow-title">${escapeHtml(fl.name || fl.id)}</span>
-      <div class="flow-meta-line">
-        <span class="${badgeClass}" title="${t('flows.toggle_title')}">${badgeText}</span>
-        <span class="flow-meta">${escapeHtml(schedText)} ${nextText}</span>
+    const head = document.createElement('div');
+    head.className = 'category-head';
+    head.title = t(`flows.group_${group}_hint`);
+    head.innerHTML = `
+      <div class="category-head-title">
+        <svg class="category-chevron ic" width="12" height="12"><use href="#i-chevron-down"/></svg>
+        <span>${t(`flows.group_${group}`)}</span>
       </div>
+      <span class="category-badge-count">${flows.length}</span>
     `;
-
-    const badgeEl = info.querySelector('.' + badgeClass);
-    badgeEl.onmousedown = (e) => e.stopPropagation();
-    badgeEl.onclick = async (e) => {
-      e.stopPropagation();
-      await toggleFlow(fl.id);
+    head.onclick = () => {
+      const next = loadFlowGroupsCollapsed();
+      next[group] = !next[group];
+      localStorage.setItem('dedalo_flow_groups_collapsed', JSON.stringify(next));
+      renderFlowsList();
     };
+    block.appendChild(head);
 
-    const actions = document.createElement('div');
-    actions.className = 'flow-actions';
-
-    const btnRunNow = document.createElement('button');
-    btnRunNow.className = 'btn sm icon-btn';
-    btnRunNow.title = t('flows.run_now_title');
-    btnRunNow.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-play"/></svg>';
-    btnRunNow.onmousedown = (e) => e.stopPropagation();
-    btnRunNow.onclick = async (e) => {
-      e.stopPropagation();
-      await runFlowNow(fl.id);
-    };
-
-    const btnSched = document.createElement('button');
-    btnSched.className = 'btn sm icon-btn';
-    btnSched.title = t('flows.schedule_title');
-    btnSched.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-clock"/></svg>';
-    btnSched.onmousedown = (e) => e.stopPropagation();
-    btnSched.onclick = (e) => {
-      e.stopPropagation();
-      openScheduleModal(fl.id);
-    };
-
-    const btnDel = document.createElement('button');
-    btnDel.className = 'btn sm icon-btn';
-    btnDel.title = t('flows.delete_title');
-    btnDel.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-trash"/></svg>';
-    btnDel.onmousedown = (e) => e.stopPropagation();
-    btnDel.onclick = (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      deleteFlow(fl.id);
-    };
-
-    actions.appendChild(btnRunNow);
-    actions.appendChild(btnSched);
-    actions.appendChild(btnDel);
-    card.appendChild(info);
-    card.appendChild(actions);
-    list.appendChild(card);
+    const content = document.createElement('div');
+    content.className = 'category-content flow-group-content';
+    flows.forEach((fl) => content.appendChild(buildFlowCard(fl)));
+    block.appendChild(content);
+    list.appendChild(block);
   });
+}
+
+function flowChipsHtml(fl) {
+  const chips = [];
+  if (fl.agent) chips.push(`<span class="flow-chip chip-agent" title="${t('flows.chip_agent_title')}">${t('flows.chip_agent')}</span>`);
+  const calls = fl.calls || [];
+  if (calls.length) {
+    chips.push(`<span class="flow-chip" title="${escapeHtml(t('flows.chip_calls_title', { flows: calls.join(', ') }))}">${t('flows.chip_calls', { n: calls.length })}</span>`);
+  }
+  const usedBy = fl.used_by || [];
+  if (usedBy.length) {
+    chips.push(`<span class="flow-chip" title="${escapeHtml(t('flows.chip_used_by_title', { flows: usedBy.join(', ') }))}">${t('flows.chip_used_by', { n: usedBy.length })}</span>`);
+  }
+  return chips.length ? `<div class="flow-chips">${chips.join('')}</div>` : '';
+}
+
+function flowStartText(fl) {
+  if (fl.group === 'tool') return `🔧 ${fl.tool_name || fl.id}`;
+  if (fl.schedule) return `⏰ ${fl.schedule}`;
+  if (fl.group === 'auto') return 'webhook';
+  if (fl.group === 'piece') return t('flows.no_start');
+  return t('flows.manual');
+}
+
+function buildFlowCard(fl) {
+  const card = document.createElement('div');
+  card.className = 'flow-card' + (fl.id === state.graph.name ? ' active' : '');
+  card.onclick = () => {
+    document.querySelectorAll('.flow-card').forEach((c) => c.classList.remove('active'));
+    card.classList.add('active');
+    document.querySelectorAll('.node').forEach((n) => n.classList.remove('selected'));
+    state.selectedNodeId = null;
+    state.activeInspector = 'flow';
+    if (fl.id === state.graph.name) {
+      renderInspector();
+      return;
+    }
+    withUnsavedCheck(() => openFlow(fl.id));
+  };
+
+  const isEnabled = fl.enabled !== false;
+  const badgeClass = isEnabled ? 'badge-active' : 'badge-paused';
+  const badgeText = isEnabled ? t('flows.active') : t('flows.paused');
+
+  const schedText = flowStartText(fl);
+  const nextText = fl.next_run ? `<span class="hint-inline">(${fl.next_run.slice(11, 16)})</span>` : '';
+
+  const info = document.createElement('div');
+  info.className = 'flow-info';
+  info.innerHTML = `
+    <span class="flow-title">${escapeHtml(fl.name || fl.id)}</span>
+    <div class="flow-meta-line">
+      <span class="${badgeClass}" title="${t('flows.toggle_title')}">${badgeText}</span>
+      <span class="flow-meta">${escapeHtml(schedText)} ${nextText}</span>
+    </div>
+    ${flowChipsHtml(fl)}
+  `;
+
+  const badgeEl = info.querySelector('.' + badgeClass);
+  badgeEl.onmousedown = (e) => e.stopPropagation();
+  badgeEl.onclick = async (e) => {
+    e.stopPropagation();
+    await toggleFlow(fl.id);
+  };
+
+  const actions = document.createElement('div');
+  actions.className = 'flow-actions';
+
+  const btnRunNow = document.createElement('button');
+  btnRunNow.className = 'btn sm icon-btn';
+  btnRunNow.title = t('flows.run_now_title');
+  btnRunNow.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-play"/></svg>';
+  btnRunNow.onmousedown = (e) => e.stopPropagation();
+  btnRunNow.onclick = async (e) => {
+    e.stopPropagation();
+    await runFlowNow(fl.id);
+  };
+
+  const btnSched = document.createElement('button');
+  btnSched.className = 'btn sm icon-btn';
+  btnSched.title = t('flows.schedule_title');
+  btnSched.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-clock"/></svg>';
+  btnSched.onmousedown = (e) => e.stopPropagation();
+  btnSched.onclick = (e) => {
+    e.stopPropagation();
+    openScheduleModal(fl.id);
+  };
+
+  const btnDel = document.createElement('button');
+  btnDel.className = 'btn sm icon-btn';
+  btnDel.title = t('flows.delete_title');
+  btnDel.innerHTML = '<svg class="ic" width="12" height="12"><use href="#i-trash"/></svg>';
+  btnDel.onmousedown = (e) => e.stopPropagation();
+  btnDel.onclick = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    deleteFlow(fl.id);
+  };
+
+  actions.appendChild(btnRunNow);
+  actions.appendChild(btnSched);
+  actions.appendChild(btnDel);
+  card.appendChild(info);
+  card.appendChild(actions);
+  return card;
 }
 
 let currentSchedFlowId = null;
@@ -3374,8 +3452,17 @@ function renderFlowInspector(body) {
 
   const btnExportPy = document.createElement('button');
   btnExportPy.className = 'btn secondary sm';
-  btnExportPy.innerHTML = `<svg class="ic" width="13" height="13"><use href="#i-download"/></svg> ${t('inspector.export_py')}`;
-  btnExportPy.onclick = () => exportFlowPy(state.graph.name);
+  // Se exporta la versión guardada: su entrada del listado dice si se puede y como qué.
+  const savedFlow = state.flows.find((f) => f.id === state.graph.name) || {};
+  const exportPyLabel = savedFlow.group === 'tool' ? 'inspector.export_py_cli' : 'inspector.export_py';
+  btnExportPy.innerHTML = `<svg class="ic" width="13" height="13"><use href="#i-download"/></svg> ${t(exportPyLabel)}`;
+  if (savedFlow.export_py && savedFlow.export_py !== 'ok') {
+    btnExportPy.disabled = true;
+    btnExportPy.title = t(`inspector.export_py_blocked_${savedFlow.export_py}`);
+  } else {
+    if (savedFlow.group === 'tool') btnExportPy.title = t('inspector.export_py_cli_title');
+    btnExportPy.onclick = () => exportFlowPy(state.graph.name);
+  }
 
   const btnDelFlow = document.createElement('button');
   btnDelFlow.className = 'btn secondary sm';

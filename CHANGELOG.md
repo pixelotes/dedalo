@@ -4,6 +4,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The flow list is grouped by how each flow starts (automatic, MCP tools, pieces called by other flows, manual), with a text filter, chips for agents and for the flows a flow calls or is used by, and filters by those tags. All of it is read from the graph.
+
+### Changed
+
+- The Python export button is disabled, with the reason, for flows that call other flows, and reads "Export as CLI script" for MCP tool flows: the script is not an MCP server.
+
 ## [0.1.0] - 2026-11-29
 
 ### Fixed

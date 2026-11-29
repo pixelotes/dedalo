@@ -59,9 +59,9 @@ def _stamped_hash(source: str) -> str | None:
     return match.group(1) if match else None
 
 
-# id -> ((mtime_ns, tamaño) del .json y del .meta.json, entrada). Evita releer y parsear cada flujo
+# id -> ((mtime_ns, tamaño) del .json y del .meta.json, entrada, datos del grafo). Evita releer y parsear cada flujo
 # en cada llamada; solo se hace un stat por fichero.
-_LIST_CACHE: dict[str, tuple[tuple[tuple[int, int], tuple[int, int]], dict[str, Any]]] = {}
+_LIST_CACHE: dict[str, tuple[tuple[tuple[int, int], tuple[int, int]], dict[str, Any], dict[str, Any]]] = {}
 
 
 def _stamp_of(path: Path) -> tuple[int, int]:
@@ -73,13 +73,59 @@ def _stamp_of(path: Path) -> tuple[int, int]:
         return -1, -1
 
 
+def _graph_facts(graph_file: Path) -> dict[str, Any]:
+    """Lo que el listado necesita saber del grafo: cómo arranca, si es un agente y a qué flujos llama."""
+    try:
+        nodes = json.loads(graph_file.read_text(encoding="utf-8")).get("nodes") or []
+    except Exception:
+        nodes = []
+    facts: dict[str, Any] = {"mcp": False, "tool_name": "", "webhook": False, "agent": False, "calls": []}
+    calls: list[str] = []
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        ntype, cfg = n.get("type"), n.get("config") or {}
+        if ntype == compiler.MCP_START_NODE:
+            facts["mcp"] = True
+            facts["tool_name"] = str(cfg.get("tool_name") or "").strip()
+        elif ntype == "input.webhook":
+            facts["webhook"] = True
+        elif ntype in compiler.AGENT_LOOP_NODES:
+            facts["agent"] = True
+        if ntype == "input.subflows":
+            calls += [slug(f) for f in re.split(r"[,\n;]+", str(cfg.get("flows") or "")) if f.strip()]
+        elif ntype == "tool.flow" and str(cfg.get("flow") or "").strip():
+            calls.append(slug(str(cfg["flow"])))
+    facts["calls"] = list(dict.fromkeys(calls))
+    return facts
+
+
+def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
+    """Grupo del listado, según cómo arranca el flujo. Un flujo llamado por otros que además tiene
+    cron sigue siendo automático; `input.webhook` solo cuenta si nadie lo llama, porque los sub-flujos
+    lo usan para leer el payload."""
+    if facts["mcp"]:
+        return "tool"
+    if entry["schedule"]:
+        return "auto"
+    if entry["used_by"]:
+        return "piece"
+    return "auto" if facts["webhook"] else "manual"
+
+
 def list_flows() -> list[dict[str, Any]]:
-    """Devuelve la lista de todos los flujos guardados con sus metadatos."""
+    """Devuelve la lista de todos los flujos guardados con sus metadatos.
+
+    Cada entrada lleva además lo que se deduce del grafo: `group` (auto, tool, piece o manual),
+    `agent`, `calls` y `used_by` (flujos a los que llama y que lo llaman), `tool_name` y `export_py`
+    (`ok`, o el motivo por el que no se puede exportar a un script standalone).
+    """
     if not FLOWS_DIR.is_dir():
         _LIST_CACHE.clear()
         return []
 
     flows = []
+    all_facts: dict[str, dict[str, Any]] = {}
     seen: set[str] = set()
     for p in sorted(FLOWS_DIR.glob("*.json")):
         if p.name.endswith(".meta.json"):
@@ -92,6 +138,7 @@ def list_flows() -> list[dict[str, Any]]:
         cached = _LIST_CACHE.get(flow_id)
         if cached and cached[0] == stamp:
             flows.append(dict(cached[1]))  # copia: los llamadores añaden campos (last_run, next_run)
+            all_facts[flow_id] = cached[2]
             continue
 
         meta = {}
@@ -109,11 +156,28 @@ def list_flows() -> list[dict[str, Any]]:
             "enabled": meta.get("enabled", True),
             "updated_at": meta.get("updated_at", int(stamp[0][0] / 1e9)),
         }
-        _LIST_CACHE[flow_id] = (stamp, entry)
+        facts = _graph_facts(p)
+        _LIST_CACHE[flow_id] = (stamp, entry, facts)
         flows.append(dict(entry))
+        all_facts[flow_id] = facts
 
     for stale in set(_LIST_CACHE) - seen:
         del _LIST_CACHE[stale]
+
+    # Lo que depende de los demás flujos no se cachea por fichero: se recalcula en cada llamada.
+    used_by: dict[str, list[str]] = {}
+    for fid, facts in all_facts.items():
+        for called in facts["calls"]:
+            if called != fid:
+                used_by.setdefault(called, []).append(fid)
+    for entry in flows:
+        facts = all_facts[entry["id"]]
+        entry["agent"] = facts["agent"]
+        entry["tool_name"] = (facts["tool_name"] or entry["id"]) if facts["mcp"] else ""
+        entry["calls"] = list(facts["calls"])
+        entry["used_by"] = used_by.get(entry["id"], [])
+        entry["group"] = _flow_group(entry, facts)
+        entry["export_py"] = "subflows" if facts["calls"] else "ok"
     return flows
 
 

@@ -370,6 +370,28 @@ select {
 .flow-info { display: flex; flex-direction: column; gap: 2px; }
 .flow-title { font-size: 0.85rem; font-weight: 600; }
 .flow-meta { font-size: 0.72rem; color: var(--text-muted); font-family: var(--mono); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.flow-group-content { display: flex; flex-direction: column; gap: 8px; }
+.flow-group-auto .category-head-title { color: var(--cat-output); }
+.flow-group-tool .category-head-title { color: var(--cat-tool); }
+.flow-group-piece .category-head-title { color: var(--cat-transform); }
+.flow-group-manual .category-head-title { color: var(--text-muted); }
+.flow-info { min-width: 0; }
+.flow-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.flow-chip {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.flow-chip.chip-agent {
+  color: var(--cat-transform-text);
+  background: var(--cat-transform-bg);
+  border-color: var(--cat-transform-border);
+}
 .flow-actions { display: flex; gap: 4px; }
 
 /* Chips de filtrado de paleta */
