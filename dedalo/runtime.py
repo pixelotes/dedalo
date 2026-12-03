@@ -1314,6 +1314,11 @@ def confluence_pages_input(
                     "space": (item.get("space") or {}).get("key"),
                     "url": f"{wiki_base}{((item.get('_links') or {}).get('webui') or '')}",
                     "version": (item.get("version") or {}).get("number"),
+                    "last_modified": (item.get("version") or {}).get("when"),
+                    "last_modified_by": (
+                        ((item.get("version") or {}).get("by") or {}).get("displayName")
+                        or ((item.get("version") or {}).get("by") or {}).get("publicName")
+                    ),
                     "body_storage": body_val,
                     "text_preview": clean_body[:2000],
                 })
@@ -6589,6 +6594,111 @@ def rest_webhook(
         return NodeResult("error", error=tr('Error sending webhook: {exc}', exc=exc))
 
 
+_TG_LIMIT = 4000  # Telegram allows 4096; keep a safety margin
+_TG_HTML_TAGS = frozenset({
+    "b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "span", "tg-spoiler",
+    "a", "code", "pre", "blockquote", "tg-emoji",
+})
+_TG_HTML_ATOM = re.compile(r"<[^<>]*>|&#?\w+;|\n\n+|\n|[ \t]+|[^\s<&]+|[<&]")
+_TG_TEXT_ATOM = re.compile(r"\n\n+|\n|[ \t]+|\S+")
+_TG_TAG = re.compile(r"<(/?)([a-zA-Z][\w-]*)[^<>]*>")
+
+
+def _split_telegram_text(text: str, parse_mode: str = "HTML", limit: int = _TG_LIMIT) -> list[str]:
+    """Divide `text` en trozos de como máximo `limit` caracteres para sendMessage.
+
+    Corta preferentemente en líneas en blanco, luego saltos de línea, luego espacios y,
+    si no hay más remedio, en seco. En HTML nunca corta dentro de una etiqueta ni de
+    una entidad y cierra/reabre las etiquetas abiertas; en Markdown cierra/reabre las
+    vallas ```.
+    """
+    if len(text) <= limit:
+        return [text]
+    html_mode = parse_mode == "HTML"
+    md_mode = parse_mode == "Markdown"
+    atoms: list[str] = []
+    for a in (_TG_HTML_ATOM if html_mode else _TG_TEXT_ATOM).findall(text):
+        # a "word" longer than the limit can only be cut hard
+        while len(a) > limit // 2 and not a.startswith("<"):
+            atoms.append(a[: limit // 2])
+            a = a[limit // 2:]
+        atoms.append(a)
+
+    chunks: list[str] = []
+    stack: list[tuple[str, str]] = []  # HTML: (tag name, opening tag as written)
+    fence = ""  # Markdown: opening fence line ("```" + lang) while inside a code block
+    i = 0
+    n = len(atoms)
+
+    def closers(st, fn) -> str:
+        if html_mode:
+            return "".join(f"</{name}>" for name, _ in reversed(st))
+        return "\n```" if fn else ""
+
+    def opener(st, fn) -> str:
+        if html_mode:
+            return "".join(o for _, o in st)
+        return f"{fn}\n" if fn else ""
+
+    def advance(st, fn, atom, line_start):
+        if html_mode:
+            m = _TG_TAG.fullmatch(atom)
+            if m and m.group(2).lower() in _TG_HTML_TAGS:
+                name = m.group(2).lower()
+                if m.group(1):
+                    for k in range(len(st) - 1, -1, -1):
+                        if st[k][0] == name:
+                            return st[:k], fn
+                else:
+                    return st + [(name, atom)], fn
+        elif md_mode and line_start and atom.startswith("```"):
+            return st, ("" if fn else atom)
+        return st, fn
+
+    while i < n:
+        prefix = opener(stack, fence)
+        body = [prefix]
+        size = len(prefix)
+        st, fn = stack, fence
+        # cut candidates: (rank, end index, stack, fence, size) - rank 3 blank line, 2 newline, 1 space, 0 hard
+        best: dict[int, tuple[int, list, str, int]] = {}
+        j = i
+        line_start = i == 0 or "\n" in atoms[i - 1]
+        while j < n:
+            atom = atoms[j]
+            nst, nfn = advance(st, fn, atom, line_start)
+            if size + len(atom) + len(closers(nst, nfn)) > limit and j > i:
+                break
+            body.append(atom)
+            size += len(atom)
+            st, fn = nst, nfn
+            j += 1
+            line_start = "\n" in atom
+            if atom.isspace():
+                rank = 3 if atom.count("\n") >= 2 else 2 if "\n" in atom else 1
+                best[rank] = (j, st, fn, size)
+            else:
+                best[0] = (j, st, fn, size)
+        if j >= n:
+            cut_j, cst, cfn = n, st, fn
+        else:
+            cut_j, cst, cfn = j, st, fn
+            floor = limit // 4
+            for rank in (3, 2, 1):
+                if rank in best and best[rank][3] >= floor:
+                    cut_j, cst, cfn = best[rank][0], best[rank][1], best[rank][2]
+                    break
+        piece = "".join(atoms[i:cut_j])
+        # stack at the start of this chunk + atoms up to the cut
+        text_out = prefix + piece.rstrip() if cut_j < n else prefix + piece
+        chunks.append(text_out + closers(cst, cfn))
+        stack, fence = cst, cfn
+        i = cut_j
+        while i < n and atoms[i].isspace():
+            i += 1
+    return [c for c in chunks if c.strip()] or [text[:limit]]
+
+
 def telegram(
     ctx: Any,
     inputs: list[NodeResult],
@@ -6597,8 +6707,9 @@ def telegram(
     token_secret: str = "telegram-token",
     parse_mode: str = "HTML",
     silent: bool = False,
+    max_messages: int = 5,
 ) -> NodeResult:
-    """Envía un mensaje a Telegram mediante el bot API."""
+    """Envía un mensaje a Telegram mediante el bot API (dividido en varios si es largo)."""
     inp = Inputs(inputs)
     text = inp.text()
     if not text:
@@ -6610,23 +6721,42 @@ def telegram(
     if not token or not dest_chat:
         return NodeResult("error", error=tr('Telegram bot token or chat_id not configured'))
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload: dict[str, Any] = {
-        "chat_id": dest_chat,
-        "text": text[:4000],
-        "disable_notification": bool(silent),
-    }
-    if parse_mode and parse_mode != "texto":
-        payload["parse_mode"] = parse_mode
+    mode = parse_mode if parse_mode else "texto"
+    parts = _split_telegram_text(text, mode)
+    max_parts = max(1, int(max_messages or 1))
+    if len(parts) > max_parts:
+        marker = "\n… " + tr('(truncated)')
+        last = _split_telegram_text(parts[max_parts - 1], mode, _TG_LIMIT - len(marker))[0]
+        parts = parts[: max_parts - 1] + [last + marker]
 
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    total = len(parts)
+    sent = 0
     try:
         with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, json=payload)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=tr('Telegram API failed: {text}', text=resp.text[:150]))
-            return NodeResult("ok", data=tr('Telegram message sent successfully'))
+            for part in parts:
+                payload: dict[str, Any] = {
+                    "chat_id": dest_chat,
+                    "text": part,
+                    "disable_notification": bool(silent),
+                }
+                if mode != "texto":
+                    payload["parse_mode"] = mode
+                resp = client.post(url, json=payload)
+                if resp.status_code >= 400:
+                    msg = tr('Telegram API failed: {text}', text=resp.text[:150])
+                    if total > 1:
+                        msg += " " + tr('({sent} of {total} parts sent)', sent=sent, total=total)
+                    return NodeResult("error", error=msg)
+                sent += 1
     except Exception as exc:
-        return NodeResult("error", error=tr('Error sending Telegram: {exc}', exc=exc))
+        msg = tr('Error sending Telegram: {exc}', exc=exc)
+        if total > 1:
+            msg += " " + tr('({sent} of {total} parts sent)', sent=sent, total=total)
+        return NodeResult("error", error=msg)
+    if total == 1:
+        return NodeResult("ok", data=tr('Telegram message sent successfully'))
+    return NodeResult("ok", data=tr('Telegram message sent in {parts} parts', parts=total))
 
 
 def alert(
