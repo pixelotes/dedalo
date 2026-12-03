@@ -243,6 +243,116 @@ def _has_curl_cffi() -> bool:
         return False
 
 
+_URL_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+_LINK_PART = re.compile(r"<([^>]*)>([^<]*)")
+
+
+def _lookup_path(data: Any, path: str) -> Any:
+    """Resuelve `a.b.0` en dicts/listas; lanza KeyError si no existe."""
+    curr = data
+    for part in path.split("."):
+        if isinstance(curr, dict) and part in curr:
+            curr = curr[part]
+        elif isinstance(curr, (list, tuple)) and part.isdigit() and int(part) < len(curr):
+            curr = curr[int(part)]
+        else:
+            raise KeyError(path)
+    return curr
+
+
+def _fill_url(url: str, data: Any) -> str:
+    """Rellena los `{campo}` de la URL con valores codificados (sin poder inyectar rutas ni query)."""
+
+    def repl(match: re.Match) -> str:
+        return urllib.parse.quote(str(_lookup_path(data, match.group(1))), safe="")
+
+    return _URL_PLACEHOLDER.sub(repl, url)
+
+
+def _url_fields(url: str) -> list[str]:
+    return [f for f in _URL_PLACEHOLDER.findall(url) if f != "entrada"]
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(scheme)
+    except ValueError:
+        port = None
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _header_get(headers: Any, name: str) -> str:
+    try:
+        return str(headers.get(name) or headers.get(name.title()) or "")
+    except Exception:
+        return ""
+
+
+def _link_next(header: str) -> str:
+    """URL con rel="next" de una cabecera Link (RFC 5988)."""
+    for target, params in _LINK_PART.findall(header or ""):
+        m = re.search(r'rel\s*=\s*"?([^";,]*)"?', params, re.I)
+        if m and "next" in m.group(1).lower().split():
+            return target.strip()
+    return ""
+
+
+def _paginate(
+    send: Callable[[str], tuple[NodeResult, Any, int]],
+    url: str,
+    *,
+    mode: str,
+    max_pages: int,
+    max_items: int,
+    items_path: str,
+    delay: float,
+) -> tuple[list[Any], str, str]:
+    """Sigue las páginas siguientes. Devuelve (items, error, aviso)."""
+    items: list[Any] = []
+    warning = ""
+    origin = _origin(url)
+    seen = {url}
+    cur = url
+    pages = 0
+    while cur and pages < max(1, max_pages) and len(items) < max_items:
+        if pages and delay > 0:
+            time.sleep(delay)
+        res, headers, _status = send(cur)
+        if not res.ok:
+            return items, res.error, warning
+        pages += 1
+        body = res.data
+        path = items_path or ("value" if mode == "odata" else "")
+        try:
+            chunk = _lookup_path(body, path) if path else body
+        except KeyError:
+            chunk = None
+        if not isinstance(chunk, list):
+            return items, tr(
+                "Pagination: could not find a list of items in the response (items_path: '{path}').",
+                path=path,
+            ), warning
+        items.extend(chunk)
+        if mode == "odata":
+            nxt = body.get("@odata.nextLink") if isinstance(body, dict) else ""
+        else:
+            nxt = _link_next(_header_get(headers, "link"))
+        if not nxt:
+            break
+        nxt = urllib.parse.urljoin(cur, str(nxt))
+        if _origin(nxt) != origin:
+            warning = tr("Pagination stopped: the next link points to another host ({url}).", url=nxt)
+            logging.getLogger(__name__).warning(warning)
+            break
+        if nxt in seen:
+            break
+        seen.add(nxt)
+        cur = nxt
+    return items[:max_items], "", warning
+
+
 def http_call(
     ctx: Any,
     inputs: list[NodeResult],
@@ -257,8 +367,22 @@ def http_call(
     engine: str = "auto",
     impersonate: str = "chrome",
     user_agent: str = "",
+    max_items: int = 50,
+    delay: float = 0.0,
+    pagination: str = "none",
+    max_pages: int = 10,
+    items_path: str = "",
+    placeholders: bool = True,
 ) -> NodeResult:
-    """Petición HTTP a una API REST o página web con soporte de curl_cffi y suplantación TLS."""
+    """Petición HTTP a una API REST o página web con soporte de curl_cffi y suplantación TLS.
+
+    `{campo}` en la URL se rellena con los datos de entrada (una petición por elemento si la
+    entrada es una lista) y `pagination` ("odata" o "link") sigue las páginas siguientes.
+    `placeholders=False` (llamadas internas: rss, web_read) deja la URL tal cual.
+    """
+    pagination = (pagination or "none").strip().lower()
+    if pagination not in ("none", "odata", "link"):
+        return NodeResult("error", error=tr("Invalid pagination mode: {mode}", mode=pagination))
     req_headers: dict[str, str] = {}
     if headers:
         try:
@@ -305,51 +429,108 @@ def http_call(
         except Exception:
             kwargs["content"] = rendered_body.encode("utf-8")
 
-    if use_curl:
+    def parse(resp: Any) -> NodeResult:
+        if resp.status_code >= 400:
+            return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
+        ctype = resp.headers.get("content-type", "")
+        if "application/json" in ctype:
+            try:
+                return NodeResult("ok", data=resp.json())
+            except Exception:
+                return NodeResult("ok", data=resp.text)
+        return NodeResult("ok", data=resp.text)
+
+    def send(target: str) -> tuple[NodeResult, Any, int]:
+        """Una petición; devuelve (resultado, cabeceras de respuesta, estado HTTP)."""
+        if use_curl:
+            try:
+                from curl_cffi import requests as curl
+                curl_kwargs: dict[str, Any] = {
+                    "headers": req_headers,
+                    "timeout": float(timeout),
+                    "allow_redirects": True,
+                }
+                imp = (impersonate or "").lower()
+                if imp and imp != "none":
+                    curl_kwargs["impersonate"] = imp
+
+                if "json" in kwargs:
+                    curl_kwargs["json"] = kwargs["json"]
+                elif "content" in kwargs:
+                    curl_kwargs["data"] = kwargs["content"]
+
+                resp = curl.request(method.upper(), target, **curl_kwargs)
+                return parse(resp), resp.headers, resp.status_code
+            except Exception as exc:
+                if engine_choice != "auto":
+                    return NodeResult("error", error=f"Fallo HTTP (curl_cffi): {exc}"), {}, 0
         try:
-            from curl_cffi import requests as curl
-            curl_kwargs: dict[str, Any] = {
-                "headers": req_headers,
-                "timeout": float(timeout),
-                "allow_redirects": True,
-            }
-            imp = (impersonate or "").lower()
-            if imp and imp != "none":
-                curl_kwargs["impersonate"] = imp
-
-            if "json" in kwargs:
-                curl_kwargs["json"] = kwargs["json"]
-            elif "content" in kwargs:
-                curl_kwargs["data"] = kwargs["content"]
-
-            resp = curl.request(method.upper(), url, **curl_kwargs)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
-            ctype = resp.headers.get("content-type", "")
-            if "application/json" in ctype:
-                try:
-                    return NodeResult("ok", data=resp.json())
-                except Exception:
-                    return NodeResult("ok", data=resp.text)
-            return NodeResult("ok", data=resp.text)
+            with httpx.Client(timeout=float(timeout), follow_redirects=True) as client:
+                resp = client.request(method.upper(), target, headers=req_headers, **kwargs)
+                return parse(resp), resp.headers, resp.status_code
         except Exception as exc:
-            if engine_choice != "auto":
-                return NodeResult("error", error=f"Fallo HTTP (curl_cffi): {exc}")
+            return NodeResult("error", error=f"Fallo HTTP (httpx): {exc}"), {}, 0
 
-    try:
-        with httpx.Client(timeout=float(timeout), follow_redirects=True) as client:
-            resp = client.request(method.upper(), url, headers=req_headers, **kwargs)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
-            ctype = resp.headers.get("content-type", "")
-            if "application/json" in ctype:
-                try:
-                    return NodeResult("ok", data=resp.json())
-                except Exception:
-                    return NodeResult("ok", data=resp.text)
-            return NodeResult("ok", data=resp.text)
-    except Exception as exc:
-        return NodeResult("error", error=f"Fallo HTTP (httpx): {exc}")
+    max_items = max(1, int(max_items or 1))
+    delay = max(0.0, float(delay or 0))
+
+    def fetch(target: str) -> tuple[NodeResult, int, str]:
+        """Una URL ya resuelta, con o sin paginación. Devuelve (resultado, estado, aviso)."""
+        if pagination == "none":
+            res, _h, status = send(target)
+            return res, status, ""
+        items, err, warn = _paginate(
+            send, target, mode=pagination, max_pages=int(max_pages or 1),
+            max_items=max_items, items_path=(items_path or "").strip(), delay=delay,
+        )
+        if err:
+            return NodeResult("error", error=err), 0, warn
+        return NodeResult("ok", data=items), 200, warn
+
+    fields = _url_fields(url) if placeholders else []
+    if not fields:
+        return fetch(url)[0]
+
+    data = Inputs(inputs).first_data()
+
+    def resolve(item: Any) -> str:
+        if not isinstance(item, dict):
+            raise KeyError(fields[0])
+        return _fill_url(url, item)
+
+    if isinstance(data, dict):
+        try:
+            target = resolve(data)
+        except KeyError as exc:
+            return NodeResult("error", error=tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0]))
+        return fetch(target)[0]
+
+    if not isinstance(data, list):
+        return NodeResult("error", error=tr("The URL has placeholders but the input is not an object or a list of objects."))
+
+    results: list[dict[str, Any]] = []
+    for idx, item in enumerate(data[:max_items]):
+        if idx and delay > 0:
+            time.sleep(delay)
+        entry: dict[str, Any] = {"item": item}
+        try:
+            target = resolve(item)
+        except KeyError as exc:
+            entry["error"] = tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0])
+            results.append(entry)
+            continue
+        res, status, warn = fetch(target)
+        entry["status"] = status
+        if res.ok:
+            entry["data"] = res.data
+        else:
+            entry["error"] = res.error
+        if warn:
+            entry["warning"] = warn
+        results.append(entry)
+    if results and all("error" in r for r in results):
+        return NodeResult("error", error=tr("All requests failed. First error: {error}", error=results[0]["error"]))
+    return NodeResult("ok", data=results)
 
 
 def rss(
@@ -375,6 +556,7 @@ def rss(
         engine=engine,
         impersonate=impersonate,
         user_agent=user_agent,
+        placeholders=False,
     )
     if not fetch_res.ok:
         return NodeResult("error", error=tr('Could not download the feed: {error}', error=fetch_res.error))
@@ -5399,6 +5581,7 @@ def web_read(
         engine=engine,
         impersonate=impersonate,
         user_agent=user_agent,
+        placeholders=False,
     )
     if not res.ok:
         return res
