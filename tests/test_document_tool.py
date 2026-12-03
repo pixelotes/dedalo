@@ -54,7 +54,8 @@ def test_tools_offered(files):
     assert set(build()) == {"read_document", "list_documents"}
     assert set(build(allow_files=False, allowed_hosts="a.com")) == {"read_document"}
     assert set(build(allow_files=True, allowed_hosts="a.com")) == {"read_document", "list_documents"}
-    assert build(allow_files=False) == {}
+    empty = runtime.tool_document(CTX, [], allow_files=False)
+    assert not empty.ok and "allow_files" in empty.error
     assert all(t.risk == "read" for t in build().values())
     assert "untrusted" in build()["read_document"].description
 

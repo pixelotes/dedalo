@@ -15,6 +15,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - PDFs use `pdftotext` (sandboxed when `DEDALO_SANDBOX` is on), then `pypdf` (`pip install 'dedalo[pdf]'`), and otherwise fail with an install hint.
 - `input.imap` with `attachments: text` returns the text of each attachment, filtered by type and size. Oversized attachments are skipped without decoding them.
 - `tool.mail` has a read action, `attachment` (`mail_attachment`), so an agent can read the text of one attachment. It is not in the default actions.
+- `tool.document` gives an agent the tools `read_document` (a URL on `allowed_hosts`, with `*.` for subdomains, or a file in the documents folder) and `list_documents`. Both are read-only and use the same extractor as `input.document`; the secret goes only to the original host.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
 ### Changed

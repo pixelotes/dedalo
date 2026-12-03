@@ -5815,6 +5815,8 @@ def tool_document(
     followed even outside `allowed_hosts` (SharePoint pre-authenticated downloads), but the secret
     is only sent to the original host.
     """
+    if not allow_files and not _split_csv(allowed_hosts):
+        return NodeResult("error", error=tr("tool.document offers nothing: enable allow_files or set allowed_hosts."))
     return _tool_descriptor(
         "document", allowed_hosts=allowed_hosts, secret=secret, auth_header=auth_header, allow_files=bool(allow_files),
         max_chars=max_chars, max_bytes=max_bytes, max_pages=max_pages, approval=approval, timeout=timeout,

@@ -1201,5 +1201,6 @@
  "Let the agent read and list files in the documents folder (DEDALO_FILES_DIR, default data/files).": "Permite al agente leer y listar ficheros de la carpeta de documentos (DEDALO_FILES_DIR, por defecto data/files).",
  "Maximum characters of text returned per document.": "Máximo de caracteres de texto devueltos por documento.",
  "Documents larger than this many bytes are not downloaded.": "Los documentos de más bytes que este valor no se descargan.",
- "Maximum pages read per document (0 = all).": "Máximo de páginas leídas por documento (0 = todas)."
+ "Maximum pages read per document (0 = all).": "Máximo de páginas leídas por documento (0 = todas).",
+ "tool.document offers nothing: enable allow_files or set allowed_hosts.": "tool.document no ofrece nada: activa allow_files o rellena allowed_hosts."
 }
