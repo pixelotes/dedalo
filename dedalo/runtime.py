@@ -6519,6 +6519,29 @@ _TOOL_BUILDERS: dict[str, Callable[[dict[str, Any], Any], list[AgentTool]]] = {
 }
 
 
+# -- Telegram trigger: contract shared by the hub (dedalo/telegram_hub.py), input.telegram and output.telegram --
+#
+# The hub runs a flow that starts with input.telegram with `ctx.payload` set to:
+#   {"source": "telegram", "chat_id": str, "user": {"id": str, "username": str, "name": str},
+#    "text": str, "command": str ("/gym", lower case, without "@bot"; "" for plain text),
+#    "args": str (text after the command), "message_id": int, "reply_to_text": str, "date": ISO str,
+#    "callback": {"data": str, "message_id": int}   # only for a press on a flow button
+#    "document": {extractor dict: name, type, text, chars, truncated, ...}  # only with documents=text
+#    "photo": {"file_id": str, "width": int, "height": int}}  # only for photos
+# and trigger type "telegram" in the history. Flow buttons carry callback_data
+# "f:<_tg_flow_ref(flow_id)>:<data>" (Telegram allows 64 bytes), which the hub routes back to that
+# flow with payload["callback"]["data"] = <data>.
+
+TG_PAYLOAD_SOURCE = "telegram"
+TG_CALLBACK_PREFIX = "f:"
+TG_CALLBACK_MAX = 64
+
+
+def _tg_flow_ref(flow_id: str) -> str:
+    """Short, stable reference to a flow for button callback_data (8 hex chars)."""
+    return hashlib.sha1(str(flow_id).encode("utf-8")).hexdigest()[:8]
+
+
 # -- Human approval over Telegram ----------------------------------------------
 
 _TG_LOCK = threading.Lock()
