@@ -6566,6 +6566,42 @@ _TG_LOCK = threading.Lock()
 _TG_ANSWERS: dict[str, tuple[bool, str]] = {}
 _TG_OFFSET: dict[str, int] = {}
 
+# While the Telegram hub long-polls a bot, nobody else may call getUpdates for it (each update is
+# delivered once): approvals for that bot wait for the hub to hand them the answer instead.
+_TG_HUB_COND = threading.Condition()
+_TG_HUB_BOTS: set[str] = set()  # ids (_tg_bot_id) of the bots the hub is polling
+_TG_PENDING: dict[str, tuple[str, str]] = {}  # approval nonce -> (bot id, approval chat id)
+
+
+def _tg_bot_id(token: str) -> str:
+    """Identifies a bot without exposing its token (logs, state, status)."""
+    return hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:12]
+
+
+def _tg_hub_register(bot_id: str, active: bool) -> None:
+    """The hub marks a bot as polled by it (or no longer)."""
+    with _TG_HUB_COND:
+        if active:
+            _TG_HUB_BOTS.add(bot_id)
+        else:
+            _TG_HUB_BOTS.discard(bot_id)
+        _TG_HUB_COND.notify_all()  # approvers waiting on that bot go back to polling themselves
+
+
+def _tg_hub_manages(token: str) -> bool:
+    with _TG_HUB_COND:
+        return _tg_bot_id(token) in _TG_HUB_BOTS
+
+
+def _tg_hub_answer(bot_id: str, nonce: str, chat_id: str, approved: bool, who: str) -> bool:
+    """The hub delivers a press on an approval button. Only presses in the approval chat count."""
+    with _TG_HUB_COND:
+        if _TG_PENDING.get(nonce) != (bot_id, str(chat_id)):
+            return False
+        _TG_ANSWERS[nonce] = (bool(approved), str(who))
+        _TG_HUB_COND.notify_all()
+        return True
+
 
 def _telegram_poll_answers(token: str, chat_id: str, wait: float) -> None:
     """Long-polls callback queries once and records the answers to Dédalo approval buttons."""
@@ -6616,23 +6652,37 @@ def _telegram_approver(
             {"text": tr("✅ Approve"), "callback_data": f"dedalo:{nonce}:y"},
             {"text": tr("❌ Deny"), "callback_data": f"dedalo:{nonce}:n"},
         ]]}
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": dest, "text": text, "reply_markup": keyboard},
-            )
-        if resp.status_code >= 400:
-            return False, tr("Telegram API failed: {text}", text=resp.text[:150])
-        message_id = (resp.json().get("result") or {}).get("message_id")
+        with _TG_HUB_COND:  # before sending: a press may reach the hub as soon as the message exists
+            _TG_PENDING[nonce] = (_tg_bot_id(token), dest)
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": dest, "text": text, "reply_markup": keyboard},
+                )
+            if resp.status_code >= 400:
+                return False, tr("Telegram API failed: {text}", text=resp.text[:150])
+            message_id = (resp.json().get("result") or {}).get("message_id")
 
-        deadline = time.monotonic() + max(10.0, float(timeout_s or 600))
-        answer: tuple[bool, str] | None = None
-        while answer is None and time.monotonic() < deadline:
-            with _TG_LOCK:
-                answer = _TG_ANSWERS.pop(nonce, None)
-                if answer is None:
-                    _telegram_poll_answers(token, dest, deadline - time.monotonic())
+            deadline = time.monotonic() + max(10.0, float(timeout_s or 600))
+            answer: tuple[bool, str] | None = None
+            while answer is None and time.monotonic() < deadline:
+                if _tg_hub_manages(token):
+                    # the hub polls this bot and fills _TG_ANSWERS through _tg_hub_answer
+                    with _TG_HUB_COND:
+                        answer = _TG_ANSWERS.pop(nonce, None)
+                        if answer is None:
+                            _TG_HUB_COND.wait(max(0.0, min(5.0, deadline - time.monotonic())))
+                            answer = _TG_ANSWERS.pop(nonce, None)
+                    continue
+                with _TG_LOCK:
                     answer = _TG_ANSWERS.pop(nonce, None)
+                    if answer is None:
+                        _telegram_poll_answers(token, dest, deadline - time.monotonic())
+                        answer = _TG_ANSWERS.pop(nonce, None)
+        finally:
+            with _TG_HUB_COND:
+                _TG_PENDING.pop(nonce, None)
 
         if answer is None:
             verdict, note = False, tr("no answer before the timeout")
