@@ -25,6 +25,7 @@ A tool node produces no data. It emits a **descriptor** (the tool kind and its c
 | Node | Tools it adds | Risk |
 | --- | --- | --- |
 | `tool.mail` | `mail_list`, `mail_read`, `mail_attachment`, `mail_flag`, `mail_move`, `mail_send` (pick them in `actions`; default `list,read`; `attachment` returns the text of one attachment) | list/read/attachment: read · flag/move: write · send: dangerous |
+| `tool.document` | `read_document` (a file in the documents folder or a URL on `allowed_hosts`) and `list_documents`: text of PDF, DOCX, XLSX, PPTX, ODF, HTML and text files | read |
 | `tool.http` | One tool that calls an API endpoint. `{placeholders}` in the URL become required arguments | GET reads, other methods write (or set `risk`) |
 | `tool.mcp` | Every tool of an MCP server over Streamable HTTP (`allowed_tools` filters them) | from the server's annotations: `readOnlyHint` reads, `destructiveHint` is dangerous, otherwise write |
 | `tool.flow` | Runs a saved flow and returns its result. A flow that starts with `input.mcp` brings its own name, description and typed arguments ([Flows as MCP tools](mcp_server.md)) | read with `skip_outputs` (default), write without it |

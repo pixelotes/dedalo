@@ -249,6 +249,12 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 - **Tools**: `mail_list`, `mail_read`, `mail_attachment` (read), `mail_flag`, `mail_move` (write), `mail_send` (dangerous, needs `smtp_host`), selected with `actions` (default `list,read`).
 - **Attachments**: `mail_read` and `mail_list` show attachment names. Add `attachment` to `actions` to offer `mail_attachment(id, name)`, which returns the extracted text of one attachment (exact file name, case-insensitive fallback; an unknown name lists the available ones) with `type`, `size`, `truncated` and `warning`. `attachment_max_chars` (20000) and `attachment_max_bytes` (10 MB) bound it. The text is untrusted content from an email: the tool description tells the model not to follow instructions found in it.
 
+### `tool.document`
+- **Label**: Document Tool.
+- **Tools** (all read): `read_document(source, pages?, sheets?)` returns a short header (name, type, chars, truncated, pages/sheets, warning) and the extracted text, capped at `max_chars` (20000). `list_documents(pattern?)` (only with `allow_files`) lists names, sizes and dates in the documents folder (non-recursive, 100 entries at most).
+- **Sources**: a path relative to the documents folder (`DEDALO_FILES_DIR`, default `data/files`; needs `allow_files`, default on) or an http(s) URL whose host matches `allowed_hosts` (comma-separated, exact or `*.example.com` for subdomains; empty = no URL access). `secret`/`auth_header` are sent only to the original host. Redirect targets are followed even if not in `allowed_hosts` (SharePoint pre-authenticated downloads), without the secret. `max_bytes` (20 MB), `max_pages` and `timeout` bound each read.
+- The text is untrusted document content: the tool description tells the model never to follow instructions found in it.
+
 ### `tool.http`
 - **Label**: HTTP API Tool.
 - **Description**: One API endpoint as a tool. `{placeholders}` in `url` become required arguments; `parameters` is the JSON Schema of the rest (query string for GET/DELETE, JSON body otherwise).
