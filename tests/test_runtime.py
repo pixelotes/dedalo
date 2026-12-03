@@ -2142,3 +2142,135 @@ def test_http_call_internal_callers_do_not_expand_urls(monkeypatch):
     res = runtime.web_read(None, [], url="https://api.example.com/{id}")
     assert res.ok
     assert calls[0][1] == "https://api.example.com/{id}"
+
+
+# --- http_call: retries ---------------------------------------------------------------------
+
+
+def _seq(*items):
+    """Responder that serves `items` in order (a response or an exception to raise)."""
+    it = iter(items)
+
+    def responder(url, headers):
+        item = next(it)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return responder
+
+
+def _err(status, headers=None):
+    return _PageResp({"e": 1}, status=status, headers=headers)
+
+
+def _sleeps(monkeypatch):
+    waits = []
+    monkeypatch.setattr(runtime.time, "sleep", lambda s: waits.append(s))
+    return waits
+
+
+def test_http_retry_429_then_ok(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, _seq(_err(429), _PageResp({"ok": 1})))
+    res = runtime.http_call(None, [], url="https://api.example.com/x?token=SECRET", method="POST")
+    assert res.ok and res.data == {"ok": 1}
+    assert len(calls) == 2 and len(waits) == 1 and 0.6 <= waits[0] <= 1.0
+
+
+def test_http_retry_after_seconds_and_date(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    _fake_http(monkeypatch, _seq(_err(429, {"retry-after": "7"}), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x").ok
+    assert waits == [7.0]
+
+    waits.clear()
+    when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)
+    date = when.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    _fake_http(monkeypatch, _seq(_err(503, {"retry-after": date}), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x", timeout=60).ok
+    assert 27 <= waits[0] <= 30
+
+    waits.clear()
+    _fake_http(monkeypatch, _seq(_err(429, {"retry-after": "9999"}), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x", timeout=60).ok
+    assert waits == [60.0]
+
+
+def test_http_post_500_not_retried_but_get_is(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, _seq(_err(500), _PageResp({"ok": 1})))
+    res = runtime.http_call(None, [], url="https://api.example.com/x", method="POST")
+    assert res.failed and "HTTP 500" in res.error
+    assert len(calls) == 1 and waits == []
+    calls = _fake_http(monkeypatch, _seq(_err(500), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x", method="GET").ok
+    assert len(calls) == 2
+
+
+def test_http_client_error_returned_at_once(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, _seq(_err(404)))
+    assert runtime.http_call(None, [], url="https://api.example.com/x").failed
+    assert len(calls) == 1 and waits == []
+
+
+def test_http_get_timeout_retried_post_not(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, _seq(runtime.httpx.ReadTimeout("t"), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x").ok
+    assert len(calls) == 2 and len(waits) == 1
+    calls = _fake_http(monkeypatch, _seq(runtime.httpx.ReadTimeout("t"), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x", method="POST").failed
+    assert len(calls) == 1
+
+
+def test_http_retries_zero_disables_and_exhaustion(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, _seq(_err(429), _PageResp({"ok": 1})))
+    assert runtime.http_call(None, [], url="https://api.example.com/x", retries=0).failed
+    assert len(calls) == 1 and waits == []
+    calls = _fake_http(monkeypatch, lambda u, h: _err(429))
+    res = runtime.http_call(None, [], url="https://api.example.com/x", retries=2)
+    assert res.failed and "HTTP 429" in res.error
+    assert len(calls) == 3 and len(waits) == 2
+
+
+def test_http_retry_per_page_in_pagination(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    p1 = _PageResp({"value": [1], "@odata.nextLink": "https://graph.example.com/p2"})
+    p2 = _PageResp({"value": [2]})
+    calls = _fake_http(monkeypatch, _seq(p1, _err(429), p2))
+    res = runtime.http_call(None, [], url="https://graph.example.com/p1", pagination="odata")
+    assert res.ok and res.data == [1, 2]
+    assert [c[1] for c in calls] == [
+        "https://graph.example.com/p1", "https://graph.example.com/p2", "https://graph.example.com/p2",
+    ]
+    assert len(waits) == 1
+
+
+def test_http_rss_and_web_read_do_not_retry(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, lambda u, h: _err(503))
+    assert runtime.web_read(None, [], url="https://api.example.com/x").failed
+    assert runtime.rss(None, [], url="https://api.example.com/feed").failed
+    assert len(calls) == 2 and waits == []
+
+
+def test_http_retry_budget_stops_retries(monkeypatch):
+    waits = _sleeps(monkeypatch)
+    calls = _fake_http(monkeypatch, lambda u, h: _err(429, {"retry-after": "60"}))
+    # budget = timeout * (retries + 1) = 5 s < 60 s wait
+    res = runtime.http_call(None, [], url="https://api.example.com/x", timeout=1, retries=4)
+    assert res.failed and "HTTP 429" in res.error
+    assert len(calls) == 1 and waits == []
+
+
+def test_http_retry_log_hides_query_and_auth(monkeypatch, caplog):
+    _sleeps(monkeypatch)
+    _fake_http(monkeypatch, _seq(_err(429), _PageResp({"ok": 1})))
+    monkeypatch.setattr(runtime.secrets, "get", lambda name: "TOPSECRET")
+    with caplog.at_level("INFO"):
+        runtime.http_call(None, [], url="https://api.example.com/x?token=SECRET", secret="s")
+    assert "https://api.example.com/x" in caplog.text
+    assert "SECRET" not in caplog.text

@@ -188,6 +188,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "pagination": "none",
             "max_pages": 10,
             "items_path": "",
+            "retries": 2,
         },
         label='Fetch from an API / Web',
         output='dict if it returns JSON, text otherwise',
@@ -225,6 +226,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "pagination": 'Follow the next page and return all items as one list. The next link must be on the same host as the URL.',
             "max_pages": 'Maximum number of pages to fetch when paginating.',
             "items_path": "Dotted path to the list of items in each page (empty: 'value' for OData, the body itself for Link).",
+            "retries": 'Retries on rate limits (429/503) and, for GET/HEAD/PUT/DELETE only, on other server errors and timeouts. Honours Retry-After.',
         },
     ),
     "input.document": NodeSpec(

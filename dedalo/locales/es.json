@@ -461,6 +461,7 @@
  "Low or higher": "Baja (Low) o superior",
  "Luhn+ (stopwords, bias and diversity)": "Luhn+ (stopwords, sesgo y diversidad)",
  "Maximum number of pages to fetch when paginating.": "Número máximo de páginas a descargar al paginar.",
+ "Retries on rate limits (429/503) and, for GET/HEAD/PUT/DELETE only, on other server errors and timeouts. Honours Retry-After.": "Reintentos ante límites de uso (429/503) y, solo en GET/HEAD/PUT/DELETE, ante otros errores del servidor y timeouts. Respeta Retry-After.",
  "Maximum number of requests for a list input, and of items collected when paginating.": "Número máximo de peticiones con una lista de entrada, y de elementos recogidos al paginar.",
  "Missing field '{field}' in the input data for the URL.": "Falta el campo '{field}' en los datos de entrada para la URL.",
  "MQTT Publish": "MQTT Publicar",
