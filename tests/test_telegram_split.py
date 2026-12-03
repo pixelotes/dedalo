@@ -127,3 +127,14 @@ def test_single_message_keeps_message(monkeypatch):
     res = runtime.telegram(None, [runtime.NodeResult("ok", data="hola")], chat_id="1")
     assert res.ok and res.data == "Telegram message sent successfully"
     assert posts[0]["parse_mode"] == "HTML"
+
+
+def test_code_indentation_kept_across_cut():
+    md = "intro\n\n```python\n" + "\n".join(f"    v{i} = {i}" for i in range(400)) + "\n```"
+    parts = runtime._split_telegram_text(md, "Markdown", 1000)
+    assert len(parts) > 1
+    for p in parts[1:]:
+        assert p.startswith("```python\n    v")  # reopened fence, indentation intact
+    html = "<pre>" + "\n".join(f"    w{i}" for i in range(400)) + "</pre>"
+    hparts = runtime._split_telegram_text(html, "HTML", 1000)
+    assert all(p.startswith("<pre>    w") for p in hparts)

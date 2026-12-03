@@ -6694,7 +6694,9 @@ def _split_telegram_text(text: str, parse_mode: str = "HTML", limit: int = _TG_L
         chunks.append(text_out + closers(cst, cfn))
         stack, fence = cst, cfn
         i = cut_j
-        while i < n and atoms[i].isspace():
+        # inside <pre>/<code> or a ``` fence, spaces after the line break are indentation: keep them
+        in_code = bool(fence) or any(name in ("pre", "code") for name, _ in stack)
+        while i < n and atoms[i].isspace() and not (in_code and "\n" not in atoms[i]):
             i += 1
     return [c for c in chunks if c.strip()] or [text[:limit]]
 
