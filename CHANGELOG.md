@@ -6,6 +6,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Knowledge store nodes: `output.semantic` stores items, `input.semantic` searches them and `tool.semantic` gives an agent `search_memory`, and with `allow_write` `remember` and `forget`.
+  - A store is one SQLite file in `data/state/semantic/`. Keyword search (BM25, SQLite FTS5, prefix matching) needs nothing else; embeddings from any OpenAI-compatible `/embeddings` endpoint are optional, and `hybrid` merges both rankings by reciprocal rank fusion.
+  - Vectors are searched with a sign-bit Hamming filter and a float16 re-rank of the best 200. Unchanged documents are not embedded again, and a store refuses an embedding model other than its own.
+  - `output.semantic` can mirror a source (`prune`, which never empties a source on an empty batch) and forget documents not seen for `forget_days`. `input.semantic` also returns a ready-to-prompt `context`.
+  - They work in the standalone export. The export header now imports `sqlite3`, `heapq` and `operator`, which `transform.classify` also needs.
 - `input.http_call` fills `{field}` placeholders in the URL from the input data, URL-encoded. A list input makes one request per item, up to `max_items`, with an optional `delay` between requests.
 - `input.http_call` can follow pagination (`odata` with `@odata.nextLink`, or `link` with the `Link` header as GitHub uses) and return every item as one list, capped by `max_pages` and `max_items`. It never follows a next link to another host, so the secret is not sent elsewhere.
 - `input.document` turns documents into text: PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, HTML and plain text, detected by content rather than by extension.

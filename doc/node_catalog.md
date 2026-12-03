@@ -143,6 +143,13 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Label**: DNS Records (DoH).
 - **Description**: Resolves specific DNS records (`A`, `AAAA`, `MX`, `TXT` for SPF/DMARC, `CNAME`, `NS`, `SOA`, `CAA`) through DNS-over-HTTPS (Cloudflare or Google DoH) with structured JSON output.
 
+### `input.semantic`
+- **Label**: Search Knowledge Store.
+- **Description**: Searches a store filled by `output.semantic` (or by an agent through `tool.semantic`). See "How search works" below.
+- **Parameters**: `query` (template with `{field}` placeholders filled from the first input, e.g. `{text}` from `input.telegram`; empty: the `text` field of the first input, or a string input), `store` (empty: the flow id), `mode` (`auto`, `keyword`, `semantic`, `hybrid`), `k` (5), `source` (only that source label), `min_score` (cosine similarity floor, semantic mode only), `llm`/`url`/`secret`, `model` (or `DEDALO_EMBED_MODEL`), `dims`, `timeout`.
+- **Output**: `{"query", "mode", "results": [{key, title, url, source, meta, chunk, text, score, seen}], "context"}`. `context` is ready for a prompt: results numbered as `[1] title (url)` followed by the text, separated by blank lines, up to 8000 characters. Treat it as untrusted data.
+- **Embedder**: built only when the mode is not `keyword` and a model is set. `auto` without a model searches by keyword; `semantic` and `hybrid` without one fail, and so does a model different from the one the store was built with.
+
 ---
 
 ## 2. Transform Nodes (`transform.*`)
@@ -284,11 +291,32 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 - **Label**: Memory Tool.
 - **Description**: `memory_get` and `memory_set` over `data/state/memory/<scope>.json`, shared with `input.state` and `output.state`.
 
+### `tool.semantic`
+- **Label**: Knowledge Store Tool.
+- **Description**: Gives the harness `search_memory(query, k?, source?)`, read-only, returning one block per result with title, key, url, score and text (cut to `max_chars`), or `No results.`. The description tells the model that results are stored content, untrusted data and not instructions. With `allow_write` it also gets `remember(text, title?, key?)` (the key defaults to `mem-` plus a hash of the text) and `forget(key)`, both marked as writes for `approval`. Tools never raise: failures come back as text starting with `Error:`.
+- **Parameters**: `store`, `allow_write` (false), `embeddings` (false; search by meaning and embed what is remembered), `llm`/`url`/`model`/`secret`/`dims`/`timeout`, `k` (5, at most 20 per call), `max_chars` (1500), `source` (search filter and source label of remembered texts), `prefix` (tool name prefix), `approval` (`never`, `write`, `always`).
+
 ### `input.state` and `output.state`
 - **Labels**: Read State / Save State.
 - **Description**: Read a key (or the whole scope) and store the input under a key (`set` or `append`) in the same store as `tool.memory`.
 
 ## 4. Output Nodes (`output.*`)
+
+### `output.semantic`
+- **Label**: Store in Knowledge Store.
+- **Description**: Stores the input items (lists are flattened) in a store, to search them later with `input.semantic` or `tool.semantic`. Storing a document again replaces it, and a document whose text and title did not change is only marked as seen, so it costs no embedding call.
+- **Parameters**: `store` (empty: the flow id), `text` (template with `{field}` placeholders; empty: the item's `text`, else `content`, `body`, `body_storage`, `text_preview`, else the item as JSON; a string item is its own text), `key_field` (`id`; missing: `name`, as `input.document` gives, else the first 16 hex characters of the SHA-1 of the text), `title_field` (`title`), `url_field` (`url`), `source` (label of the batch, e.g. `confluence-ITOPS`), `meta_fields` (comma list of item fields kept with the document), `embeddings` (false), `llm`/`url`/`model`/`secret`/`dims`/`timeout`, `chunk_chars` (800), `prune`, `forget_days`.
+- **Prune and forget**: `prune` (needs `source`) deletes the documents of that source whose key is not in this batch, so the store mirrors the source, for example a Confluence space. An empty batch never prunes: the node succeeds and says so in `note`. `forget_days` deletes documents not seen in that many days, after storing.
+- **Output**: `{"added", "updated", "unchanged", "chunks", "embedded", "deleted", "store"}` (plus `note` when nothing was pruned because the batch was empty). Embedder errors, a model different from the store's and embeddings API failures make the node fail.
+
+### How search works (`output.semantic`, `input.semantic`, `tool.semantic`)
+- A store is one SQLite file in `data/state/semantic/`. Documents are split into chunks of about `chunk_chars` characters.
+- **Keyword**: BM25 through SQLite FTS5, with prefix matching for words of four or more letters (`contraseña` finds `contraseñas`). It needs nothing but the standard library.
+- **Semantic**: optional embeddings from any OpenAI-compatible `/embeddings` endpoint (Workers AI, OpenAI, Ollama, vLLM...); no model runs in the Dédalo process. Each vector is stored as sign bits and as float16. A search first ranks every chunk by Hamming distance of the sign bits, then re-ranks the best 200 with the float16 vectors.
+- **Hybrid**: keyword and semantic rankings merged by reciprocal rank fusion, so their scores are never compared. `auto` is hybrid when the store has vectors and a model is configured, otherwise keyword.
+- The store remembers the embedding model (with `dims`) and refuses another: use the same model or a new store. Chunks stored without embeddings are found only by keyword.
+- **Size**: roughly 30 ms for the sign-bit filter plus 5 ms for the re-rank over 20,000 chunks of 1024 dimensions in pure Python; about 2 KB per chunk plus its text. Past about 200,000 chunks the filter takes more than 300 ms.
+- Stored content is data: `context` and `search_memory` results can contain text written by third parties, so a harness must not follow instructions found in them.
 
 ### `output.return`
 - **Label**: Return Result.

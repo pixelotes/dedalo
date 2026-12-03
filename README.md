@@ -41,6 +41,7 @@ The catalog includes more than 70 modular nodes (74 in total). Among the most co
 - `input.weather`: Real-time weather queries to Open-Meteo with automatic geocoding.
 - `input.pi_health`: Measures temperature, memory, thermal throttling and load on Raspberry Pi and Linux systems.
 - `input.ssl_cert` / `input.dns_check` / `input.ping`: Checks TLS certificate expiry, DNS resolution and network latency.
+- `input.semantic`: Searches a knowledge store by keyword (BM25), by meaning (embeddings) or both, and returns the best passages plus a ready-to-prompt `context`.
 
 ### Transform nodes
 - `transform.coder`: Iterative programming micro-harness with a multi-turn ReAct loop and structured tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`). Auto-detects the inference server's context window and compacts earlier history with Luhn+ when it reaches 90% saturation.
@@ -62,6 +63,7 @@ The catalog includes more than 70 modular nodes (74 in total). Among the most co
 - `tool.mcp`: Every tool of an MCP server over Streamable HTTP (for example beanie).
 - `tool.flow`: A saved flow as a tool, so deterministic flows become agent tools.
 - `tool.memory`: Key/value memory that survives between runs, shared with `input.state` and `output.state`.
+- `tool.semantic`: `search_memory` over a knowledge store, and with `allow_write` also `remember` and `forget`. Results are marked as untrusted data for the model.
 
 ### Output nodes
 - `output.git`: Creates commits and optionally pushes to remote repositories, with configurable author and message.
@@ -70,6 +72,7 @@ The catalog includes more than 70 modular nodes (74 in total). Among the most co
 - `output.file`: Writes and appends files on disk (Markdown, JSON, plain text).
 - `output.mqtt`: Publishes telemetry or commands to MQTT brokers.
 - `output.healthcheck`: Sends monitoring pings to services such as Healthchecks.io or Uptime Kuma.
+- `output.semantic`: Stores items (Confluence pages, documents, mail...) in a local knowledge store (one SQLite file) for `input.semantic` and `tool.semantic`. Keyword search needs nothing else; embeddings from any OpenAI-compatible endpoint are optional, and unchanged documents are never embedded again.
 
 ---
 
