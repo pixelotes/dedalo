@@ -19,6 +19,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `input.http_call` retries rate limits and transient errors (`retries`, 2 by default).
   - It waits 1, 2, 4… seconds, or what `Retry-After` asks for, up to 60 s.
   - 429 and 503 are retried with any method. Other server errors, timeouts and dropped connections are retried only for idempotent methods, so a POST is never repeated after it may have been processed.
+- `tool.document` gives an agent the tools `read_document` (a URL on `allowed_hosts`, with `*.` for subdomains, or a file in the documents folder) and `list_documents`. Both are read-only and use the same extractor as `input.document`; the secret goes only to the original host.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
 ### Changed
