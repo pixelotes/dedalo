@@ -15,9 +15,9 @@ import email.header
 import gc
 import gzip
 import hashlib
-import io
 import heapq
 import html
+import io
 import json
 import logging
 import math
@@ -4851,6 +4851,19 @@ def _attachment_entry(
     ext = Path(name).suffix.lower().lstrip(".")
     if types is not None and ext not in types:
         return {"name": name, "type": ext, "skipped": "type"}
+    # estimate the decoded size from the encoded payload, so a huge attachment is skipped undecoded
+    raw = part.get_payload(decode=False)
+    if max_bytes > 0 and isinstance(raw, str):
+        encoding = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+        if encoding == "base64":  # exact decoded size, counted without decoding
+            stripped = raw.rstrip()
+            padding = len(stripped) - len(stripped.rstrip("="))
+            estimate = (len(raw) - sum(raw.count(c) for c in " \t\r\n")) * 3 // 4 - padding
+        else:
+            estimate = len(raw)
+        if estimate > max_bytes:
+            return {"name": name, "type": ext, "size": estimate, "skipped": "size"}
+    del raw
     try:
         payload = part.get_payload(decode=True) or b""
     except Exception as exc:
