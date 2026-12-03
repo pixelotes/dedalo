@@ -1125,5 +1125,20 @@
  "Long texts are split into several messages (max 4096 characters each). If more than this many are needed, the rest is cut and the last one ends with a truncation note.": "Los textos largos se dividen en varios mensajes (máx. 4096 caracteres cada uno). Si hacen falta más de este número, el resto se corta y el último termina con una nota de truncado.",
  "(truncated)": "(truncado)",
  "({sent} of {total} parts sent)": "({sent} de {total} partes enviadas)",
- "Telegram message sent in {parts} parts": "Mensaje de Telegram enviado en {parts} partes"
+ "Telegram message sent in {parts} parts": "Mensaje de Telegram enviado en {parts} partes",
+ "Could not read the document: {exc}": "No se pudo leer el documento: {exc}",
+ "Unsupported legacy Office format (.doc, .xls, .ppt). Save it as DOCX, XLSX or PPTX and try again.": "Formato antiguo de Office no soportado (.doc, .xls, .ppt). Guárdalo como DOCX, XLSX o PPTX e inténtalo de nuevo.",
+ "Unsupported file type. Supported: {types}.": "Tipo de archivo no soportado. Soportados: {types}.",
+ "The file is empty": "El archivo está vacío",
+ "Document rejected: it expands to more than {mb} MB": "Documento rechazado: se expande a más de {mb} MB",
+ "Document rejected: suspicious compression ratio in {member}": "Documento rechazado: ratio de compresión sospechoso en {member}",
+ "The document is missing the part {part}": "Al documento le falta la parte {part}",
+ "No sheet matches: {names}": "Ninguna hoja coincide: {names}",
+ "Sheets not found: {names}": "Hojas no encontradas: {names}",
+ "Shared strings were truncated to protect memory": "Las cadenas compartidas se truncaron para proteger la memoria",
+ "PDF text extraction needs pdftotext (install poppler-utils, e.g. `apt install poppler-utils`) or pypdf (`pip install 'dedalo[pdf]'`).": "La extracción de texto de PDF necesita pdftotext (instala poppler-utils, p. ej. `apt install poppler-utils`) o pypdf (`pip install 'dedalo[pdf]'`).",
+ "The PDF has almost no text: it is probably scanned (no text layer) and OCR is not supported.": "El PDF casi no tiene texto: probablemente es un escaneo (sin capa de texto) y el OCR no está soportado.",
+ "pdftotext timed out after {timeout}s": "pdftotext superó el tiempo límite ({timeout}s)",
+ "pdftotext failed: {err}": "pdftotext falló: {err}",
+ "Could not read the PDF: {exc}": "No se pudo leer el PDF: {exc}"
 }

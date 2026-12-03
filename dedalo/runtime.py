@@ -1696,6 +1696,14 @@ def filter_items(
     return NodeResult("ok", data=out)
 
 
+def _html_to_text(text: str) -> str:
+    """Elimina scripts, estilos y etiquetas HTML y normaliza los espacios."""
+    clean = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    clean = re.sub(r"<style[^>]*>.*?</style>", "", clean, flags=re.DOTALL | re.IGNORECASE)
+    clean = re.sub(r"<[^>]+>", " ", clean)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
 def clean_html(ctx: Any, inputs: list[NodeResult], *, url: str = "") -> NodeResult:
     """Elimina etiquetas HTML y limpia espacios."""
     inp = Inputs(inputs)
@@ -1703,12 +1711,681 @@ def clean_html(ctx: Any, inputs: list[NodeResult], *, url: str = "") -> NodeResu
     if not text:
         return NodeResult("ok", data="")
 
-    # Limpieza simple por regex
-    clean = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    clean = re.sub(r"<style[^>]*>.*?</style>", "", clean, flags=re.DOTALL | re.IGNORECASE)
-    clean = re.sub(r"<[^>]+>", " ", clean)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    return NodeResult("ok", data=clean)
+    return NodeResult("ok", data=_html_to_text(text))
+
+
+# ---------------------------------------------------------------------------
+# Extractor de documentos a texto plano (PDF, DOCX, XLSX, PPTX, ODF, HTML, texto)
+# Funciones de nivel superior a propósito: el exportador autónomo solo hace
+# tree-shaking de runtime.py. Los imports pesados son perezosos.
+# ---------------------------------------------------------------------------
+
+_DOC_MAX_UNCOMPRESSED = 200 * 1024 * 1024  # suma máxima de bytes descomprimidos de un zip
+_DOC_MAX_RATIO = 200  # ratio máximo file_size/compress_size por miembro...
+_DOC_RATIO_MIN_SIZE = 1024 * 1024  # ...solo se aplica a miembros de al menos 1 MiB
+_DOC_MAX_SHARED_STRINGS = 200_000  # tope de entradas en sharedStrings.xml
+_DOC_MAX_SHARED_CHARS = 8_000_000  # tope de caracteres en sharedStrings.xml
+_DOC_MAX_TEXT_BYTES = 20 * 1024 * 1024  # tope de lectura para HTML / texto sin límite
+_DOC_SUPPORTED = "PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, HTML, TXT"
+
+
+class _DocError(Exception):
+    """Error de documento con mensaje ya traducido (no se propaga fuera de _extract_document)."""
+
+
+class _DocStop(Exception):
+    """Se alcanzó max_chars: se detiene el análisis."""
+
+
+class _DocBuf:
+    """Acumulador de texto con tope de caracteres; lanza _DocStop al rebasarlo."""
+
+    def __init__(self, limit: int):
+        self.limit = limit if limit and limit > 0 else 0
+        self.parts: list[str] = []
+        self.n = 0
+        self.truncated = False
+
+    def add(self, s: str) -> None:
+        if not s:
+            return
+        if self.limit and self.n + len(s) > self.limit:
+            s = s[: self.limit - self.n]
+            self.parts.append(s)
+            self.n += len(s)
+            self.truncated = True
+            raise _DocStop
+        self.parts.append(s)
+        self.n += len(s)
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+
+def _doc_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _doc_attr(el: Any, name: str) -> str:
+    for k, v in el.attrib.items():
+        if k == name or k.endswith("}" + name):
+            return v
+    return ""
+
+
+def _doc_warn(info: dict, msg: str) -> None:
+    info["warning"] = (info["warning"] + " " + msg) if info.get("warning") else msg
+
+
+class _DocCounted:
+    """Lector con cuenta de bytes realmente descomprimidos (defensa extra contra zip bombs)."""
+
+    def __init__(self, fh: Any, counter: list[int]):
+        self._fh = fh
+        self._c = counter
+
+    def read(self, n: int = -1) -> bytes:
+        data = self._fh.read(n)
+        self._c[0] += len(data)
+        if self._c[0] > _DOC_MAX_UNCOMPRESSED:
+            raise _DocError(tr('Document rejected: it expands to more than {mb} MB', mb=_DOC_MAX_UNCOMPRESSED // (1024 * 1024)))
+        return data
+
+    def close(self) -> None:
+        self._fh.close()
+
+    def __enter__(self) -> _DocCounted:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def _doc_member(zf: Any, part: str, o: dict) -> Any:
+    try:
+        fh = zf.open(part)
+    except KeyError:
+        raise _DocError(tr('The document is missing the part {part}', part=part)) from None
+    return _DocCounted(fh, o["counter"])
+
+
+def _doc_zip_guard(zf: Any) -> None:
+    infos = zf.infolist()
+    if sum(i.file_size for i in infos) > _DOC_MAX_UNCOMPRESSED:
+        raise _DocError(tr('Document rejected: it expands to more than {mb} MB', mb=_DOC_MAX_UNCOMPRESSED // (1024 * 1024)))
+    for i in infos:
+        if i.file_size < _DOC_RATIO_MIN_SIZE:
+            continue
+        if i.compress_size <= 0 or i.file_size / i.compress_size > _DOC_MAX_RATIO:
+            raise _DocError(tr('Document rejected: suspicious compression ratio in {member}', member=i.filename))
+
+
+def _doc_spool(fh: Any, dest: Path, limit: int = _DOC_MAX_UNCOMPRESSED) -> Path:
+    """Copia un flujo binario seekable a `dest` (con tope de tamaño) y devuelve la ruta."""
+    fh.seek(0)
+    total = 0
+    with open(dest, "wb") as out:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise _DocError(tr('Document rejected: it expands to more than {mb} MB', mb=limit // (1024 * 1024)))
+            out.write(chunk)
+    return dest
+
+
+def _doc_col_index(ref: str) -> int:
+    n = 0
+    for ch in ref:
+        if "A" <= ch.upper() <= "Z":
+            n = n * 26 + ord(ch.upper()) - 64
+        else:
+            break
+    return min(max(n - 1, 0), 16383)
+
+
+def _doc_cellclean(s: str) -> str:
+    return s.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _doc_sheet_filter(sheets: str) -> list[str]:
+    return [s.strip().lower() for s in (sheets or "").split(",") if s.strip()]
+
+
+def _docx_parse(zf: Any, buf: _DocBuf, info: dict, o: dict) -> None:
+    import xml.etree.ElementTree as ET
+
+    paras: list[list[str]] = []
+    styles: list[str] = []
+    rows: list[list[str]] = []
+    cells: list[list[str]] = []
+    with _doc_member(zf, "word/document.xml", o) as fh:
+        for ev, el in ET.iterparse(fh, events=("start", "end")):
+            tag = _doc_local(el.tag)
+            if ev == "start":
+                if tag == "p":
+                    paras.append([])
+                    styles.append("")
+                elif tag == "tr":
+                    rows.append([])
+                elif tag == "tc":
+                    cells.append([])
+                continue
+            if tag == "t":
+                if paras:
+                    paras[-1].append(el.text or "")
+            elif tag == "tab":
+                if paras:
+                    paras[-1].append("\t")
+            elif tag in ("br", "cr"):
+                if paras:
+                    paras[-1].append("\n")
+            elif tag == "pStyle":
+                if styles:
+                    styles[-1] = _doc_attr(el, "val")
+            elif tag == "p":
+                if paras:
+                    line = "".join(paras.pop())
+                    style = styles.pop().lower().replace(" ", "")
+                    if line.strip():
+                        m = re.match(r"heading([1-6])", style)
+                        if m:
+                            line = "#" * int(m.group(1)) + " " + line
+                        elif style == "title":
+                            line = "# " + line
+                        if cells:
+                            cells[-1].append(line)
+                        else:
+                            buf.add(line + "\n")
+            elif tag == "tc":
+                if cells:
+                    txt = _doc_cellclean(" ".join(cells.pop()))
+                    if rows:
+                        rows[-1].append(txt)
+            elif tag == "tr":
+                if rows:
+                    r = rows.pop()
+                    line = " | ".join(r)
+                    if cells:
+                        cells[-1].append(line)
+                    elif any(c.strip() for c in r):
+                        buf.add(line + "\n")
+            el.clear()
+
+
+def _pptx_parse(zf: Any, buf: _DocBuf, info: dict, o: dict, max_pages: int) -> None:
+    import xml.etree.ElementTree as ET
+
+    slides = []
+    for n in zf.namelist():
+        m = re.fullmatch(r"ppt/slides/slide(\d+)\.xml", n)
+        if m:
+            slides.append((int(m.group(1)), n))
+    slides.sort()
+    info["pages"] = 0
+    for num, part in slides:
+        if max_pages and info["pages"] >= max_pages:
+            break
+        info["pages"] += 1
+        buf.add(f"--- slide {num} ---\n")
+        cur: list[str] = []
+        with _doc_member(zf, part, o) as fh:
+            for _ev, el in ET.iterparse(fh, events=("end",)):
+                tag = _doc_local(el.tag)
+                if tag == "t":
+                    cur.append(el.text or "")
+                elif tag == "br":
+                    cur.append("\n")
+                elif tag == "p":
+                    line = "".join(cur)
+                    cur = []
+                    if line.strip():
+                        buf.add(line + "\n")
+                el.clear()
+
+
+def _xlsx_shared_strings(zf: Any, info: dict, o: dict) -> list[str]:
+    import xml.etree.ElementTree as ET
+
+    out: list[str] = []
+    if "xl/sharedStrings.xml" not in zf.namelist():
+        return out
+    chars = 0
+    with _doc_member(zf, "xl/sharedStrings.xml", o) as fh:
+        for _ev, el in ET.iterparse(fh, events=("end",)):
+            if _doc_local(el.tag) != "si":
+                continue
+            parts: list[str] = []
+            for ch in el:
+                t = _doc_local(ch.tag)
+                if t == "t":
+                    parts.append(ch.text or "")
+                elif t == "r":
+                    parts.extend(g.text or "" for g in ch if _doc_local(g.tag) == "t")
+            s = "".join(parts)
+            chars += len(s)
+            if len(out) >= _DOC_MAX_SHARED_STRINGS or chars > _DOC_MAX_SHARED_CHARS:
+                _doc_warn(info, tr('Shared strings were truncated to protect memory'))
+                break
+            out.append(s)
+            el.clear()
+    return out
+
+
+def _xlsx_parse(zf: Any, buf: _DocBuf, info: dict, o: dict, sheets: str, max_rows: int) -> None:
+    import posixpath
+    import xml.etree.ElementTree as ET
+
+    rels: dict[str, str] = {}
+    with _doc_member(zf, "xl/_rels/workbook.xml.rels", o) as fh:
+        for _ev, el in ET.iterparse(fh, events=("end",)):
+            if _doc_local(el.tag) == "Relationship":
+                rels[_doc_attr(el, "Id")] = _doc_attr(el, "Target")
+    book: list[tuple[str, str]] = []
+    with _doc_member(zf, "xl/workbook.xml", o) as fh:
+        for _ev, el in ET.iterparse(fh, events=("end",)):
+            if _doc_local(el.tag) == "sheet":
+                target = rels.get(_doc_attr(el, "id"), "")
+                if target:
+                    path = target.lstrip("/") if target.startswith("/") else posixpath.normpath("xl/" + target)
+                    book.append((_doc_attr(el, "name"), path))
+    wanted = _doc_sheet_filter(sheets)
+    if wanted:
+        have = {n.lower() for n, _ in book}
+        missing = [w for w in (x.strip() for x in sheets.split(",")) if w and w.lower() not in have]
+        book = [(n, p) for n, p in book if n.lower() in wanted]
+        if not book:
+            raise _DocError(tr('No sheet matches: {names}', names=sheets))
+        if missing:
+            _doc_warn(info, tr('Sheets not found: {names}', names=", ".join(missing)))
+    shared = _xlsx_shared_strings(zf, info, o)
+    info["sheets"] = []
+    for name, path in book:
+        info["sheets"].append(name)
+        buf.add(f"## {name}\n")
+        emitted = 0
+        row: list[str] = []
+        cur: list[Any] | None = None  # [ref, t, v, inline_parts]
+        with _doc_member(zf, path, o) as fh:
+            for ev, el in ET.iterparse(fh, events=("start", "end")):
+                tag = _doc_local(el.tag)
+                if ev == "start":
+                    if tag == "row":
+                        row = []
+                    elif tag == "c":
+                        cur = [_doc_attr(el, "r"), _doc_attr(el, "t"), None, []]
+                    continue
+                if tag == "v":
+                    if cur is not None:
+                        cur[2] = el.text or ""
+                elif tag == "t":
+                    if cur is not None:
+                        cur[3].append(el.text or "")
+                elif tag == "c":
+                    if cur is not None:
+                        ref, t, v, inline = cur
+                        if t == "s":
+                            try:
+                                val = shared[int(v)]
+                            except (ValueError, TypeError, IndexError):
+                                val = ""
+                        elif t == "inlineStr":
+                            val = "".join(inline)
+                        elif t == "b":
+                            val = "TRUE" if v == "1" else "FALSE"
+                        else:
+                            val = v or ""
+                        col = _doc_col_index(ref) if ref else len(row)
+                        if col > len(row):
+                            row.extend([""] * (col - len(row)))
+                        row.append(_doc_cellclean(val))
+                        cur = None
+                    el.clear()
+                elif tag == "row":
+                    while row and not row[-1]:
+                        row.pop()
+                    if row:
+                        buf.add("\t".join(row) + "\n")
+                        emitted += 1
+                    el.clear()
+                    if max_rows and emitted >= max_rows:
+                        break
+
+
+def _odf_text(el: Any) -> str:
+    out = [el.text or ""]
+    for ch in el:
+        t = _doc_local(ch.tag)
+        if t == "s":
+            try:
+                out.append(" " * min(int(_doc_attr(ch, "c") or 1), 1000))
+            except ValueError:
+                out.append(" ")
+        elif t == "tab":
+            out.append("\t")
+        elif t == "line-break":
+            out.append("\n")
+        elif t == "note":
+            pass
+        else:
+            out.append(_odf_text(ch))
+        out.append(ch.tail or "")
+    return "".join(out)
+
+
+def _odf_parse(zf: Any, buf: _DocBuf, info: dict, o: dict, kind: str, max_pages: int, sheets: str, max_rows: int) -> None:
+    import xml.etree.ElementTree as ET
+
+    sep = "\t" if kind == "ods" else " | "
+    wanted = _doc_sheet_filter(sheets) if kind == "ods" else []
+    tables: list[dict] = []
+    rows: list[list[str]] = []
+    cells: list[list[str]] = []
+    if kind == "ods":
+        info["sheets"] = []
+    if kind == "odp":
+        info["pages"] = 0
+    with _doc_member(zf, "content.xml", o) as fh:
+        for ev, el in ET.iterparse(fh, events=("start", "end")):
+            tag = _doc_local(el.tag)
+            if ev == "start":
+                if tag == "table":
+                    name = _doc_attr(el, "name")
+                    skip = False
+                    if kind == "ods" and not tables:
+                        skip = bool(wanted) and name.lower() not in wanted
+                        if not skip:
+                            info["sheets"].append(name)
+                            buf.add(f"## {name}\n")
+                    tables.append({"skip": skip, "rows": 0})
+                elif tag == "table-row":
+                    rows.append([])
+                elif tag in ("table-cell", "covered-table-cell"):
+                    cells.append([])
+                elif tag == "page" and kind == "odp":
+                    if max_pages and info["pages"] >= max_pages:
+                        raise _DocStop
+                    info["pages"] += 1
+                    buf.add(f"--- slide {info['pages']} ---\n")
+                continue
+            if tag in ("p", "h"):
+                line = _odf_text(el)
+                if line.strip():
+                    if tag == "h":
+                        try:
+                            lvl = min(max(int(_doc_attr(el, "outline-level") or 1), 1), 6)
+                        except ValueError:
+                            lvl = 1
+                        line = "#" * lvl + " " + line
+                    if cells:
+                        cells[-1].append(line)
+                    elif not (tables and tables[-1]["skip"]):
+                        buf.add(line + "\n")
+                el.clear()
+            elif tag in ("table-cell", "covered-table-cell"):
+                if cells:
+                    txt = _doc_cellclean(" ".join(cells.pop()))
+                    try:
+                        rep = min(int(_doc_attr(el, "number-columns-repeated") or 1), 50)
+                    except ValueError:
+                        rep = 1
+                    if rows:
+                        rows[-1].extend([txt] * rep)
+                el.clear()
+            elif tag == "table-row":
+                if rows:
+                    r = rows.pop()
+                    while r and not r[-1]:
+                        r.pop()
+                    line = sep.join(r)
+                    if cells:
+                        if line.strip():
+                            cells[-1].append(line)
+                    elif tables and not tables[-1]["skip"] and line.strip():
+                        if not max_rows or tables[-1]["rows"] < max_rows:
+                            buf.add(line + "\n")
+                            tables[-1]["rows"] += 1
+                el.clear()
+            elif tag == "table":
+                if tables:
+                    tables.pop()
+                el.clear()
+
+
+def _pdf_pdftotext(exe: str, fh: Any, path: Path | None, buf: _DocBuf, max_pages: int, timeout: float) -> int:
+    """Ejecuta pdftotext leyendo stdout de forma incremental. Devuelve las páginas vistas."""
+    import codecs
+    import shlex
+    import tempfile
+    import threading
+
+    mode = sbx.effective_mode("command")
+    use_bwrap = False
+    if mode != "off":
+        if sbx.available():
+            use_bwrap = True
+        elif mode == "on":
+            raise _DocError(tr('isolation is enabled but bubblewrap (bwrap) is not available'))
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        if path is not None and not use_bwrap:
+            pdf = os.path.abspath(path)
+        else:
+            _doc_spool(fh, tdp / "doc.pdf")
+            pdf = "doc.pdf" if use_bwrap else str(tdp / "doc.pdf")
+        args = [exe, "-enc", "UTF-8"]
+        if max_pages:
+            args += ["-f", "1", "-l", str(max_pages)]
+        args += [pdf, "-"]
+        if use_bwrap:
+            argv = sbx.build_argv(shlex.join(args), td, shutil.which("bwrap") or "bwrap")
+        else:
+            argv = args
+        state = {"timeout": False}
+        pages = 0
+        with open(tdp / "stderr.log", "w+b") as errf:
+            proc = subprocess.Popen(
+                argv, stdout=subprocess.PIPE, stderr=errf, stdin=subprocess.DEVNULL, env=sbx.clean_env(), cwd=td
+            )
+
+            def _kill() -> None:
+                state["timeout"] = True
+                with contextlib.suppress(Exception):
+                    proc.kill()
+
+            timer = threading.Timer(float(timeout), _kill)
+            timer.start()
+            stopped = False
+            dec = codecs.getincrementaldecoder("utf-8")("replace")
+            reader = getattr(proc.stdout, "read1", None) or proc.stdout.read
+            try:
+                while True:
+                    chunk = reader(65536)
+                    if not chunk:
+                        break
+                    s = dec.decode(chunk)
+                    pages += s.count("\f")
+                    buf.add(s.replace("\f", "\n"))
+                buf.add(dec.decode(b"", final=True))
+            except _DocStop:
+                stopped = True
+                with contextlib.suppress(Exception):
+                    proc.kill()
+            finally:
+                timer.cancel()
+                with contextlib.suppress(Exception):
+                    proc.stdout.close()
+                proc.wait()
+            if state["timeout"] and not stopped:
+                raise _DocError(tr('pdftotext timed out after {timeout}s', timeout=timeout))
+            if not stopped and proc.returncode not in (0, None) and buf.n == 0:
+                errf.seek(0)
+                err = errf.read().decode("utf-8", "replace").strip()[:200]
+                raise _DocError(tr('pdftotext failed: {err}', err=err or proc.returncode))
+    return pages
+
+
+def _pdf_parse(fh: Any, path: Path | None, buf: _DocBuf, info: dict, max_pages: int, timeout: float) -> None:
+    exe = shutil.which("pdftotext")
+    if exe:
+        info["pages"] = _pdf_pdftotext(exe, fh, path, buf, max_pages, timeout)
+    else:
+        try:
+            import pypdf
+        except ImportError:
+            raise _DocError(
+                tr("PDF text extraction needs pdftotext (install poppler-utils, e.g. `apt install poppler-utils`) or pypdf (`pip install 'dedalo[pdf]'`).")
+            ) from None
+        info["pages"] = 0
+        try:
+            fh.seek(0)
+            reader = pypdf.PdfReader(str(path) if path is not None else fh)
+            if getattr(reader, "is_encrypted", False):
+                with contextlib.suppress(Exception):
+                    reader.decrypt("")
+            for i, page in enumerate(reader.pages):
+                if max_pages and i >= max_pages:
+                    break
+                info["pages"] += 1
+                buf.add((page.extract_text() or "") + "\n")
+        except (_DocStop, _DocError):
+            raise
+        except Exception as exc:
+            raise _DocError(tr('Could not read the PDF: {exc}', exc=exc)) from None
+
+
+def _doc_text_parse(fh: Any, head: bytes, buf: _DocBuf, max_chars: int, info: dict) -> str:
+    """Texto plano o HTML (por contenido). Devuelve el tipo detectado."""
+    if b"\x00" in head[:4096]:
+        raise _DocError(tr('Unsupported file type. Supported: {types}.', types=_DOC_SUPPORTED))
+    low = head[:4096].decode("latin-1").lower()
+    is_html = any(k in low for k in ("<!doctype html", "<html", "<body", "<head"))
+    cap = _DOC_MAX_TEXT_BYTES if (is_html or not max_chars or max_chars <= 0) else max_chars * 4 + 8
+    fh.seek(0)
+    data = fh.read(cap + 1)
+    cut = len(data) > cap
+    data = data[:cap]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if cut and exc.start >= len(data) - 3:
+            text = data[: exc.start].decode("utf-8")
+        else:
+            text = data.decode("latin-1")
+    if is_html:
+        text = _html_to_text(text)
+    try:
+        buf.add(text)
+    except _DocStop:
+        return "html" if is_html else "text"
+    if cut:
+        buf.truncated = True
+    return "html" if is_html else "text"
+
+
+def _extract_document(
+    source: Any,
+    name: str = "",
+    *,
+    max_chars: int = 50_000,
+    max_pages: int = 0,
+    sheets: str = "",
+    max_rows: int = 0,
+    timeout: float = 60.0,
+) -> dict:
+    """Convierte un documento (ruta o flujo binario seekable) en texto plano, con memoria acotada.
+
+    Detecta el tipo por magic bytes (no por extensión): PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP,
+    HTML y texto. Nunca lanza por problemas del documento. Devuelve siempre un dict con
+    `name`, `type`, `text`, `chars`, `truncated`, más `pages` (PDF/PPTX/ODP), `sheets`
+    (XLSX/ODS), `warning` y, si falla, `error` (con `text` vacío).
+
+    - `max_chars` (<=0 = sin tope) detiene el análisis en cuanto se alcanza.
+    - `max_pages` (0 = todas): PDF/PPTX/ODP. `sheets` (nombres separados por comas) y
+      `max_rows` (por hoja): XLSX/ODS.
+    - XLSX: las fechas se devuelven como números de serie sin convertir (p. ej. 45292).
+    - Los analizadores XML usan el expat incluido en Python >= 3.10, que ya bloquea
+      billion-laughs y no resuelve entidades externas; no hace falta defusedxml.
+    """
+    info: dict[str, Any] = {}
+    buf = _DocBuf(max_chars)
+    typ = ""
+    name = str(name or "")
+    fh: Any = None
+    opened = False
+    path: Path | None = None
+    try:
+        if isinstance(source, (str, os.PathLike)):
+            path = Path(source)
+            name = name or path.name
+            fh = open(path, "rb")
+            opened = True
+        else:
+            fh = source
+        fh.seek(0)
+        head = fh.read(8192)
+        fh.seek(0)
+        o: dict[str, Any] = {"counter": [0]}
+        if not head:
+            raise _DocError(tr('The file is empty'))
+        try:
+            if head.startswith(b"%PDF-"):
+                typ = "pdf"
+                _pdf_parse(fh, path, buf, info, max_pages, timeout)
+            elif head.startswith(b"PK\x03\x04"):
+                import zipfile
+
+                with zipfile.ZipFile(fh) as zf:
+                    _doc_zip_guard(zf)
+                    names = set(zf.namelist())
+                    if "[Content_Types].xml" in names:
+                        with _doc_member(zf, "[Content_Types].xml", o) as cf:
+                            ct = cf.read(2_000_000).decode("utf-8", "replace")
+                        if "wordprocessingml" in ct:
+                            typ = "docx"
+                        elif "spreadsheetml" in ct:
+                            typ = "xlsx"
+                        elif "presentationml" in ct:
+                            typ = "pptx"
+                    elif "mimetype" in names:
+                        with _doc_member(zf, "mimetype", o) as mf:
+                            mt = mf.read(500).decode("utf-8", "replace")
+                        for k, t in (("text", "odt"), ("spreadsheet", "ods"), ("presentation", "odp")):
+                            if "opendocument." + k in mt:
+                                typ = t
+                                break
+                    if not typ:
+                        raise _DocError(tr('Unsupported file type. Supported: {types}.', types=_DOC_SUPPORTED))
+                    if typ == "docx":
+                        _docx_parse(zf, buf, info, o)
+                    elif typ == "pptx":
+                        _pptx_parse(zf, buf, info, o, max_pages)
+                    elif typ == "xlsx":
+                        _xlsx_parse(zf, buf, info, o, sheets, max_rows)
+                    else:
+                        _odf_parse(zf, buf, info, o, typ, max_pages, sheets, max_rows)
+            elif head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+                raise _DocError(tr('Unsupported legacy Office format (.doc, .xls, .ppt). Save it as DOCX, XLSX or PPTX and try again.'))
+            else:
+                typ = _doc_text_parse(fh, head, buf, max_chars, info)
+        except _DocStop:
+            pass
+        text = buf.text()
+        res: dict[str, Any] = {"name": name, "type": typ, "text": text, "chars": len(text), "truncated": buf.truncated}
+        res.update(info)
+        if typ == "pdf" and len("".join(text.split())) < 5:
+            _doc_warn(res, tr('The PDF has almost no text: it is probably scanned (no text layer) and OCR is not supported.'))
+        return res
+    except _DocError as exc:
+        msg = str(exc)
+    except Exception as exc:
+        msg = tr('Could not read the document: {exc}', exc=exc)
+    finally:
+        if opened and fh is not None:
+            fh.close()
+    return {"name": name, "type": typ, "text": "", "chars": 0, "truncated": False, "error": msg}
 
 
 class _SimpleDOMElement:
