@@ -1157,6 +1157,24 @@ def webhook_trigger(ctx: Any, inputs: list[NodeResult], **config) -> NodeResult:
     return NodeResult("ok", data=payload)
 
 
+def telegram_trigger(ctx: Any, inputs: list[NodeResult], **config) -> NodeResult:
+    """Mensaje de Telegram que arranca el flujo (el hub deja el payload en ctx.payload)."""
+    payload = getattr(ctx, "payload", None)
+    if isinstance(payload, dict) and payload.get("source") == "telegram":
+        return NodeResult("ok", data=payload)
+    return NodeResult("ok", data={
+        "source": "telegram",
+        "chat_id": "123456789",
+        "user": {"id": "123456789", "username": "demo", "name": "Demo"},
+        "text": "/gym press banca 4x8 80",
+        "command": "/gym",
+        "args": "press banca 4x8 80",
+        "message_id": 1,
+        "reply_to_text": "",
+        "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    })
+
+
 def _tool_schema(parameters: Any) -> dict[str, Any]:
     """JSON Schema of a tool's arguments from a node field (JSON text or dict). Empty: no arguments."""
     if isinstance(parameters, dict):
@@ -8194,6 +8212,43 @@ def _split_telegram_text(text: str, parse_mode: str = "HTML", limit: int = _TG_L
     return [c for c in chunks if c.strip()] or [text[:limit]]
 
 
+def _tg_keyboard(buttons: str, inp: Inputs, flow_name: str) -> dict[str, Any]:
+    """Inline keyboard from `Label=data` lines (or `;`-separated); `{field}` comes from the first dict input."""
+    data = next((it.data for it in inp._items if it.ok and isinstance(it.data, dict)), {})
+
+    def fill(raw: str, label: str) -> str:
+        def repl(m: re.Match) -> str:
+            try:
+                return str(_lookup_path(data, m.group(1)))
+            except KeyError:
+                raise ValueError(tr('Telegram button "{label}": field "{field}" not found in the input', label=label, field=m.group(1))) from None
+        return re.sub(r"\{([A-Za-z_][\w.]*)\}", repl, raw)
+
+    rows: list[list[dict[str, str]]] = []
+    ref = TG_CALLBACK_PREFIX + _tg_flow_ref(flow_name) + ":"
+    lines = [ln for ln in str(buttons).splitlines() if ln.strip()]
+    for line in lines:
+        row: list[dict[str, str]] = []
+        for item in line.split(";"):
+            if not item.strip():
+                continue
+            label, sep, raw = item.partition("=")
+            label, raw = label.strip(), raw.strip()
+            if not sep or not label or not raw:
+                raise ValueError(tr('Telegram button "{label}": expected Label=data', label=item.strip()))
+            value = fill(raw, label)
+            if value.startswith(("http://", "https://")):
+                row.append({"text": label, "url": value})
+                continue
+            cb = ref + value
+            if len(cb.encode("utf-8")) > TG_CALLBACK_MAX:
+                raise ValueError(tr('Telegram button "{label}": callback data is longer than {max} bytes', label=label, max=TG_CALLBACK_MAX))
+            row.append({"text": label, "callback_data": cb})
+        if row:
+            rows.append(row)
+    return {"inline_keyboard": rows}
+
+
 def telegram(
     ctx: Any,
     inputs: list[NodeResult],
@@ -8203,6 +8258,8 @@ def telegram(
     parse_mode: str = "HTML",
     silent: bool = False,
     max_messages: int = 5,
+    reply_to: bool = False,
+    buttons: str = "",
 ) -> NodeResult:
     """Envía un mensaje a Telegram mediante el bot API (dividido en varios si es largo)."""
     inp = Inputs(inputs)
@@ -8211,10 +8268,20 @@ def telegram(
         return NodeResult("ok", data=tr('No content to send'))
 
     token = secrets.get(token_secret) or os.environ.get("DEDALO_TELEGRAM_TOKEN")
-    dest_chat = chat_id or os.environ.get("DEDALO_TELEGRAM_CHAT_ID")
+    trig = getattr(ctx, "payload", None)
+    trig = trig if isinstance(trig, dict) and trig.get("source") == TG_PAYLOAD_SOURCE else None
+    dest_chat = chat_id or (trig.get("chat_id") if trig else "") or os.environ.get("DEDALO_TELEGRAM_CHAT_ID")
 
     if not token or not dest_chat:
         return NodeResult("error", error=tr('Telegram bot token or chat_id not configured'))
+
+    keyboard: dict[str, Any] | None = None
+    if str(buttons or "").strip():
+        try:
+            keyboard = _tg_keyboard(buttons, inp, getattr(ctx, "flow_name", "") or "")
+        except ValueError as exc:
+            return NodeResult("error", error=str(exc))
+    reply_id = trig.get("message_id") if (reply_to and trig) else None
 
     mode = parse_mode if parse_mode else "texto"
     parts = _split_telegram_text(text, mode)
@@ -8229,12 +8296,16 @@ def telegram(
     sent = 0
     try:
         with httpx.Client(timeout=15.0) as client:
-            for part in parts:
+            for idx, part in enumerate(parts):
                 payload: dict[str, Any] = {
                     "chat_id": dest_chat,
                     "text": part,
                     "disable_notification": bool(silent),
                 }
+                if idx == 0 and reply_id:
+                    payload["reply_parameters"] = {"message_id": reply_id, "allow_sending_without_reply": True}
+                if keyboard and idx == total - 1:
+                    payload["reply_markup"] = keyboard
                 if mode != "texto":
                     payload["parse_mode"] = mode
                 resp = client.post(url, json=payload)

@@ -149,6 +149,37 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "url_info": 'Receives HTTP requests at /api/webhook/{flow_name}.',
         },
     ),
+    "input.telegram": NodeSpec(
+        category="input",
+        runtime_fn="telegram_trigger",
+        optional={
+            "token_secret": "telegram-token",
+            "chats": "",
+            "commands": "",
+            "description": "",
+            "documents": "off",
+            "max_chars": 20000,
+            "reply_on_error": True,
+        },
+        label='Telegram Message',
+        output='the Telegram message (chat_id, user, text, command, args, callback, document...)',
+        choices={
+            "documents": [
+                {"value": "off", "label": 'Ignore files'},
+                {"value": "text", "label": 'Extract the text of documents'},
+            ]
+        },
+        choices_from={"token_secret": "secrets"},
+        help={
+            "token_secret": 'Name of the secret containing the bot token. Dédalo polls this bot: it must not have a webhook nor another program polling it.',
+            "chats": 'Chat ids allowed to run this flow, comma-separated. Empty: DEDALO_TELEGRAM_CHAT_ID. With neither, the flow does not listen.',
+            "commands": 'Commands that start this flow, comma-separated (e.g. /gym,/g). Empty: the flow answers plain text (the bot\'s default flow).',
+            "description": 'Shown next to the command in the bot\'s automatic /help.',
+            "documents": 'Documents sent to the bot: ignore them, or extract their text (up to 20 MB) into the document field.',
+            "max_chars": 'Maximum characters of extracted document text.',
+            "reply_on_error": 'Reply in the chat with the error when the flow fails.',
+        },
+    ),
     "input.mcp": NodeSpec(
         category="input",
         runtime_fn="mcp_trigger",
@@ -2191,6 +2222,8 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "parse_mode": "HTML",
             "silent": False,
             "max_messages": 5,
+            "reply_to": False,
+            "buttons": "",
         },
         label="Telegram",
         output='submission confirmation',
@@ -2204,7 +2237,9 @@ NODE_TYPES: dict[str, NodeSpec] = {
         choices_from={"token_secret": "secrets"},
         help={
             "token_secret": 'Name of the secret containing the bot token.',
-            "chat_id": 'ID of the receiving chat or channel.',
+            "chat_id": 'ID of the receiving chat or channel. Empty: the chat that triggered the flow (input.telegram), else DEDALO_TELEGRAM_CHAT_ID.',
+            "reply_to": 'When the flow was triggered by Telegram, send the first message as a reply to the message that triggered it.',
+            "buttons": 'Inline buttons under the last message, one per line or separated by ";": Label=data, e.g. Undo=undo:{id}. {field} is filled from the incoming data. The flow receives the press as callback.data in input.telegram. Data starting with http:// or https:// makes a link button. Data is limited to 64 bytes including the flow reference.',
             "max_messages": 'Long texts are split into several messages (max 4096 characters each). If more than this many are needed, the rest is cut and the last one ends with a truncation note.',
         },
     ),
@@ -2637,6 +2672,8 @@ def compile_standalone(graph: Graph) -> str:
         raise GraphError(errors)
     if any(n.type in FLOW_CALL_NODES for n in graph.nodes):
         raise GraphError([tr("Sub-flows are not supported in the standalone export yet")])
+    if any(n.type == "input.telegram" for n in graph.nodes):
+        raise GraphError([tr("input.telegram is not supported in the standalone export: the Dédalo bot hub runs these flows")])
 
     order = _topological_order(graph)
     assert order is not None
