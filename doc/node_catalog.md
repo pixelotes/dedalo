@@ -315,7 +315,7 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 - **Semantic**: optional embeddings from any OpenAI-compatible `/embeddings` endpoint (Workers AI, OpenAI, Ollama, vLLM...); no model runs in the Dédalo process. Each vector is stored as sign bits and as float16. A search first ranks every chunk by Hamming distance of the sign bits, then re-ranks the best 200 with the float16 vectors.
 - **Hybrid**: keyword and semantic rankings merged by reciprocal rank fusion, so their scores are never compared. `auto` is hybrid when the store has vectors and a model is configured, otherwise keyword.
 - The store remembers the embedding model (with `dims`) and refuses another: use the same model or a new store. Chunks stored without embeddings are found only by keyword.
-- **Size**: roughly 30 ms for the sign-bit filter plus 5 ms for the re-rank over 20,000 chunks of 1024 dimensions in pure Python; about 2 KB per chunk plus its text. Past about 200,000 chunks the filter takes more than 300 ms.
+- **Size**: measured over 10,000 documents (20,000 chunks of 1024 dimensions) in pure Python, a search took about 30 ms by keyword, 30 ms by meaning and 60 ms hybrid, and the file took about 4 KB per chunk with the keyword index. Memory stays flat because rows are streamed. Past about 200,000 chunks the sign-bit filter takes more than 300 ms.
 - Stored content is data: `context` and `search_memory` results can contain text written by third parties, so a harness must not follow instructions found in them.
 
 ### `output.return`
