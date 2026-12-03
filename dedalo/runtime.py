@@ -2391,6 +2391,237 @@ def _extract_document(
     return {"name": name, "type": typ, "text": "", "chars": 0, "truncated": False, "error": msg}
 
 
+# ---------------------------------------------------------------------------
+# Nodo input.document: documentos (carpeta de ficheros o URL) a texto
+# ---------------------------------------------------------------------------
+
+_DOC_MAX_REDIRECTS = 5
+
+
+def _doc_files_dir() -> Path:
+    """Carpeta permitida para leer documentos locales (DEDALO_FILES_DIR o data/files)."""
+    return Path(os.environ.get("DEDALO_FILES_DIR") or "data/files").resolve()
+
+
+def _doc_url_name(headers: Any, url: str) -> str:
+    """Nombre del documento: filename de Content-Disposition o último segmento de la URL."""
+    from email.message import Message
+
+    cd = _header_get(headers, "content-disposition")
+    name = ""
+    if cd:
+        msg = Message()
+        msg["content-disposition"] = cd
+        name = str(msg.get_filename() or "")
+    if not name:
+        name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
+    return name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
+def _doc_download(
+    url: str,
+    *,
+    token_header: dict[str, str],
+    max_bytes: int,
+    timeout: float,
+    **opts: Any,
+) -> dict:
+    """Descarga `url` en streaming (tope `max_bytes`) y la convierte a texto. Nunca lanza.
+
+    Las redirecciones se siguen a mano: la cabecera de autenticación solo viaja mientras el
+    origen (esquema, host, puerto) sea el de la URL original; en cualquier salto a otro origen se
+    descarta (SharePoint/Graph redirige `/content` a una URL preautenticada en otro host).
+    Los errores no incluyen la URL (puede llevar tokens en la query).
+    """
+    import tempfile
+
+    first_origin = _origin(url)
+    target = url
+    too_big = tr("The document is larger than {mb} MB.", mb=max_bytes // (1024 * 1024))
+    try:
+        with httpx.Client(timeout=float(timeout), follow_redirects=False) as client:
+            for _hop in range(_DOC_MAX_REDIRECTS + 1):
+                if _origin(target)[0] not in ("http", "https"):
+                    return {"error": tr("Unsupported URL scheme (only http and https).")}
+                headers = token_header if _origin(target) == first_origin else {}
+                with client.stream("GET", target, headers=headers) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = _header_get(resp.headers, "location")
+                        if not location:
+                            return {"error": tr("Redirect without a Location header.")}
+                        target = urllib.parse.urljoin(target, location)
+                        continue
+                    if resp.status_code >= 400:
+                        return {"error": f"HTTP {resp.status_code}"}
+                    declared = _header_get(resp.headers, "content-length")
+                    if declared.isdigit() and int(declared) > max_bytes:
+                        return {"error": too_big}
+                    name = _doc_url_name(resp.headers, target)
+                    with tempfile.SpooledTemporaryFile(max_size=1 << 20) as spool:
+                        total = 0
+                        for chunk in resp.iter_bytes():
+                            total += len(chunk)
+                            if total > max_bytes:
+                                return {"error": too_big}
+                            spool.write(chunk)
+                        spool.seek(0)
+                        return _extract_document(spool, name, timeout=timeout, **opts)
+            return {"error": tr("Too many redirects (maximum {n}).", n=_DOC_MAX_REDIRECTS)}
+    except Exception as exc:
+        return {"error": tr("Download failed: {exc}", exc=str(exc)[:150] or type(exc).__name__)}
+
+
+def document_text(
+    ctx: Any,
+    inputs: list[NodeResult],
+    *,
+    path: str = "",
+    url: str = "",
+    secret: str = "",
+    auth_header: str = "Authorization",
+    pattern: str = "*",
+    only_new: bool = False,
+    max_items: int = 20,
+    max_bytes: int = 20 * 1024 * 1024,
+    max_chars: int = 50_000,
+    max_pages: int = 0,
+    sheets: str = "",
+    max_rows: int = 0,
+    timeout: float = 60.0,
+    delay: float = 0.0,
+) -> NodeResult:
+    """Convierte documentos (PDF, DOCX, XLSX, PPTX, ODF, HTML, texto) en texto plano.
+
+    `path` es relativo a la carpeta de ficheros (DEDALO_FILES_DIR, por defecto data/files): un
+    fichero, o una carpeta (`pattern`, sin recursión, de más antiguo a más reciente, con
+    `only_new` solo los nuevos o modificados). `url` se descarga (con `{campo}` rellenos desde la
+    entrada; una lista hace una descarga por elemento). Salida: un dict, o una lista de dicts.
+    """
+    path = str(path or "").strip()
+    url = str(url or "").strip()
+    if bool(path) == bool(url):
+        return NodeResult("error", error=tr("Set exactly one of 'path' or 'url'."))
+    max_items = max(1, int(max_items or 1))
+    max_bytes = max(1, int(max_bytes or 1))
+    delay = max(0.0, float(delay or 0))
+    timeout = float(timeout or 60.0)
+    opts: dict[str, Any] = {
+        "max_chars": int(max_chars), "max_pages": int(max_pages or 0),
+        "sheets": str(sheets or ""), "max_rows": int(max_rows or 0),
+    }
+
+    if path:
+        base = _doc_files_dir()
+        try:
+            target = _resolve_safe_path(base, path)
+        except PermissionError:
+            return NodeResult("error", error=tr("Path outside the documents folder: '{path}'", path=path))
+        if not target.exists():
+            return NodeResult("error", error=tr("File or folder not found in the documents folder: '{path}'", path=path))
+        if target.is_file():
+            doc = _extract_document(target, target.name, timeout=timeout, **opts)
+            if doc.get("error"):
+                return NodeResult("error", error=doc["error"])
+            return NodeResult("ok", data=doc)
+
+        listing: list[tuple[str, Path, int, int]] = []
+        for p in target.glob(pattern or "*"):
+            try:
+                real = p.resolve()
+                if not (p.is_file() and real.is_relative_to(base)):
+                    continue
+                st = real.stat()
+            except OSError:
+                continue
+            listing.append((p.relative_to(base).as_posix(), real, st.st_size, st.st_mtime_ns))
+        listing.sort(key=lambda c: (c[3], c[0]))
+
+        scope = _state_scope(ctx, "")
+        key = "document_seen." + hashlib.sha1(f"{path}\n{pattern}".encode()).hexdigest()[:12]
+        candidates = listing
+        if only_new:
+            seen = _state_load(scope).get(key)
+            seen = seen if isinstance(seen, dict) else {}
+            candidates = [c for c in listing if seen.get(c[0]) != [c[2], c[3]]]
+
+        docs: list[dict] = []
+        done: dict[str, list[int]] = {}
+        for rel, real, size, mtime in candidates[:max_items]:
+            doc = _extract_document(real, real.name, timeout=timeout, **opts)
+            docs.append(doc)
+            if not doc.get("error"):
+                done[rel] = [size, mtime]
+        if only_new and done:
+            present = {c[0] for c in listing}
+
+            def apply(data: dict[str, Any]) -> None:
+                cur = data.get(key)
+                cur = dict(cur) if isinstance(cur, dict) else {}
+                cur.update(done)
+                data[key] = {k: v for k, v in cur.items() if k in present}
+
+            try:
+                _state_update(scope, apply)
+            except Exception as exc:
+                return NodeResult("error", error=tr("Could not save the processed files: {exc}", exc=exc))
+        if docs and all(d.get("error") for d in docs):
+            return NodeResult("error", error=tr("All documents failed. First error: {error}", error=docs[0]["error"]))
+        return NodeResult("ok", data=docs)
+
+    token_header: dict[str, str] = {}
+    if secret:
+        token = secrets.get(secret)
+        if token:
+            token_header[auth_header] = (
+                f"Bearer {token}" if auth_header == "Authorization" and not token.startswith("Bearer ") else token
+            )
+
+    def fetch(target: str) -> dict:
+        return _doc_download(target, token_header=token_header, max_bytes=max_bytes, timeout=timeout, **opts)
+
+    def single(target: str) -> NodeResult:
+        doc = fetch(target)
+        return NodeResult("error", error=doc["error"]) if doc.get("error") else NodeResult("ok", data=doc)
+
+    fields = _url_fields(url)
+    if not fields:
+        return single(url)
+
+    data = Inputs(inputs).first_data()
+
+    def resolve(item: Any) -> str:
+        if not isinstance(item, dict):
+            raise KeyError(fields[0])
+        return _fill_url(url, item)
+
+    if isinstance(data, dict):
+        try:
+            target = resolve(data)
+        except KeyError as exc:
+            return NodeResult("error", error=tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0]))
+        return single(target)
+
+    if not isinstance(data, list):
+        return NodeResult("error", error=tr("The URL has placeholders but the input is not an object or a list of objects."))
+
+    results: list[dict[str, Any]] = []
+    for idx, item in enumerate(data[:max_items]):
+        if idx and delay > 0:
+            time.sleep(delay)
+        entry: dict[str, Any] = {"item": item}
+        try:
+            target = resolve(item)
+        except KeyError as exc:
+            entry["error"] = tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0])
+            results.append(entry)
+            continue
+        entry.update(fetch(target))
+        results.append(entry)
+    if results and all(r.get("error") for r in results):
+        return NodeResult("error", error=tr("All documents failed. First error: {error}", error=results[0]["error"]))
+    return NodeResult("ok", data=results)
+
+
 class _SimpleDOMElement:
     def __init__(self, tag: str, attrs: list[tuple[str, str | None]], parent: _SimpleDOMElement | None = None):
         self.tag = tag.lower()
