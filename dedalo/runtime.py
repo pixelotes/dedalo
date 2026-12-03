@@ -2249,7 +2249,9 @@ def _pdf_parse(fh: Any, path: Path | None, buf: _DocBuf, info: dict, max_pages: 
                 if max_pages and i >= max_pages:
                     break
                 info["pages"] += 1
-                buf.add((page.extract_text() or "") + "\n")
+                # pypdf rellena con espacios hasta el ancho de la página: quitarlos ahorra tokens
+                page_text = "\n".join(line.rstrip() for line in (page.extract_text() or "").splitlines())
+                buf.add(re.sub(r"\n{3,}", "\n\n", page_text).strip("\n") + "\n")
         except (_DocStop, _DocError):
             raise
         except Exception as exc:
