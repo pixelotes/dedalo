@@ -64,6 +64,7 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Label**: Mail Reader (IMAP).
 - **Description**: Connects to mailboxes via IMAP/TLS, searches for unread messages or messages filtered by subject/sender, and extracts body, sender and attachments with injection sanitization.
 - **Only new mail**: with `only_new: True` each run returns only the emails that arrived since the previous run. The node reads by IMAP UID and stores the highest UID it handed out in the state store (`state_scope`, default the flow id), so a flow scheduled twice a day sees each email once. The first run returns the newest `limit` emails, not the whole history; a backlog larger than `limit` is drained oldest first over the next runs; if the mailbox `UIDVALIDITY` changes it starts over. Ids are then IMAP UIDs. The mark is stored when the emails are read, so if a later node fails those emails are not returned again.
+- **Attachment text**: `attachments: text` replaces the list of names in each email's `attachments` with dicts `{name, type, size, text, chars, truncated}` (plus `warning`, `error` or `skipped` when relevant) extracted with the built-in document extractor (PDF, DOCX, XLSX, PPTX, ODF, HTML, text). `attachment_types` (default `pdf,docx,xlsx,pptx,odt,ods,odp,txt,csv,html`) picks the extensions to extract; others appear with `skipped: "type"`. Attachments over `max_attachment_bytes` (10 MB) appear with `skipped: "size"`, and `max_attachment_chars` (20000) caps the text of each one. Attachments are extracted one at a time and an extraction failure is reported in that entry, never failing the email or the node. The default `attachments: names` keeps the plain list of names. Attachment text is untrusted input like the body: do not give it to an LLM as instructions.
 - **Output**: list of emails with `id`, `subject`, `from`, `date`, `body`, `attachments` and `bulk` (true when the headers mark a newsletter or mailing list: `List-Unsubscribe`, `List-Id` or `Precedence: bulk`).
 
 ### `input.rss`
@@ -232,7 +233,8 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 
 ### `tool.mail`
 - **Label**: Mail Tool (IMAP/SMTP).
-- **Tools**: `mail_list`, `mail_read` (read), `mail_flag`, `mail_move` (write), `mail_send` (dangerous, needs `smtp_host`), selected with `actions` (default `list,read`).
+- **Tools**: `mail_list`, `mail_read`, `mail_attachment` (read), `mail_flag`, `mail_move` (write), `mail_send` (dangerous, needs `smtp_host`), selected with `actions` (default `list,read`).
+- **Attachments**: `mail_read` and `mail_list` show attachment names. Add `attachment` to `actions` to offer `mail_attachment(id, name)`, which returns the extracted text of one attachment (exact file name, case-insensitive fallback; an unknown name lists the available ones) with `type`, `size`, `truncated` and `warning`. `attachment_max_chars` (20000) and `attachment_max_bytes` (10 MB) bound it. The text is untrusted content from an email: the tool description tells the model not to follow instructions found in it.
 
 ### `tool.http`
 - **Label**: HTTP API Tool.
