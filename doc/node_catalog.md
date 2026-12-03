@@ -40,6 +40,14 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Parameters**: `tool_name` (empty: the flow id), `description`, `parameters`, `run_outputs` (off: MCP calls skip the other `output.*` nodes), `timeout` (120 s).
 - **Output**: The arguments of the call (`{}` on a manual or scheduled run).
 
+### `input.telegram`
+- **Label**: Telegram Message.
+- **Description**: Starts the flow when someone writes to your Telegram bot (a command such as `/gym ...`, plain text, a file or a press on a flow button). Dédalo long-polls the bot for all the flows that use it, so the bot must not have a webhook nor another program polling it (the approvals over Telegram can share the same bot). Only the **allowed chats** can run a flow: `chats` (comma-separated ids) or, when empty, `DEDALO_TELEGRAM_CHAT_ID`; with neither the flow does not listen. Messages from other chats are ignored.
+- **Commands**: `commands` lists what starts the flow (`/gym,/g`; matched case-insensitively, `@botname` ignored). A flow with empty `commands` is the bot's default flow, which answers plain text. The bot answers `/help` by itself with the commands and the `description` of each flow.
+- **Parameters**: `token_secret` (`telegram-token`), `chats`, `commands`, `description`, `documents` (`off` or `text`: extract the text of a sent file with the document extractor, up to 20 MB), `max_chars` (20000, cap of the extracted text), `reply_on_error` (reply in the chat when the flow fails, on).
+- **Output**: Dictionary `{source: "telegram", chat_id, user: {id, username, name}, text, command, args, message_id, reply_to_text, date}` plus, when they apply, `callback: {data, message_id}` (a button press), `document` (the extractor result, with `documents: text`) and `photo: {file_id, width, height}`. A manual run returns a sample message (`/gym press banca 4x8 80`). The trigger type in the history is `telegram`.
+- **Limits**: not available in the standalone Python export.
+
 ### `input.webhook`
 - **Label**: Incoming Webhook.
 - **Description**: Automatically exposes an HTTP endpoint on the Dédalo server (`/api/webhook/{flow_name}`) to receive external payloads (Grafana alerts, GitHub Actions, Defender, etc.). The flow runs in a worker thread, and an optional shared token (`DEDALO_WEBHOOK_TOKEN`: `Authorization: Bearer`, `X-Dedalo-Token` or `?token=`) can be required.
@@ -319,6 +327,15 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 - **Labels**: Messaging and Alerts.
 - **Description**: Immediate notifications to chats, groups or channels with support for Markdown, embeds and alert formatting.
 - **`output.telegram` long messages**: texts over 4000 characters are split into several messages (preferably at blank lines, then newlines, then spaces). In `HTML` mode open tags are closed at the cut and reopened in the next message; in `Markdown` mode code fences are closed and reopened. `max_messages` (default 5) caps the number of messages; if more are needed the last one ends with a truncation note. On a failure the error says how many parts were already sent.
+
+- **`output.telegram` destination**: the explicit `chat_id`, else the chat that triggered the flow (`input.telegram`), else `DEDALO_TELEGRAM_CHAT_ID`.
+- **`output.telegram` `reply_to`** (off): when Telegram triggered the run, the first message is sent as a reply to the user's message.
+- **`output.telegram` `buttons`**: inline buttons under the last message, one per line or separated by `;`, written `Label=data` (e.g. `Deshacer=undo:{id}`). `{field}` (dotted paths allowed) is filled from the first dict input. Each button sends `callback_data` `f:<flow ref>:<data>` (Telegram limits it to 64 bytes: a longer one is a node error naming the button), and the press starts the same flow with `callback.data` = `<data>` in the `input.telegram` payload. Data starting with `http://` or `https://` becomes a link button instead. One line gives one row; several lines give one row each.
+
+#### Example: gym log over Telegram
+`input.telegram` (`commands: /gym`, `description: Log a set`) → `transform.script` (parse `args`, e.g. `press banca 4x8 80`, into `exercise`, `sets`, `reps`, `kg`) → `output.sqlite_exec` (INSERT; returns the new `id`) → `output.telegram` (`reply_to` on, `buttons: Deshacer=undo:{id}`, text such as `Logged: press banca 4x8 80`).
+
+The same flow handles the button: a `transform.router` (`field: callback`, `condition: truthy`) splits a button press (OK port) from a command (ERROR port). On the press path a `transform.script` checks that `input["callback"]["data"]` starts with `undo:` and takes the id after the colon; it feeds an `output.sqlite_exec` (`DELETE FROM sets WHERE id = ?`) and a final `output.telegram` ("Deleted").
 
 ### `output.ntfy`
 - **Label**: Push Notification (ntfy.sh).
