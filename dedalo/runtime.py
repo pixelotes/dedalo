@@ -6562,14 +6562,14 @@ def _semantic_db(store: str) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS docs_source ON docs(source);
         CREATE TABLE IF NOT EXISTS chunks (
             id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
-            pos INTEGER NOT NULL, text TEXT NOT NULL, bits BLOB, vec BLOB);
+            pos INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, bits BLOB, vec BLOB);
         CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
         CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-            text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+            title, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
         CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-            INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+            INSERT INTO chunks_fts(rowid, title, text) VALUES (new.id, new.title, new.text); END;
         CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-            INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+            INSERT INTO chunks_fts(chunks_fts, rowid, title, text) VALUES ('delete', old.id, old.title, old.text); END;
     """)
     return conn
 
@@ -6693,8 +6693,8 @@ def _semantic_upsert(
                 for pos, chunk in enumerate(chunks):
                     vec = next(it) if vectors is not None else None
                     conn.execute(
-                        "INSERT INTO chunks (doc_id, pos, text, bits, vec) VALUES (?, ?, ?, ?, ?)",
-                        (cur.lastrowid, pos, chunk, _vec_bits(vec) if vec else None, _vec_pack(vec) if vec else None),
+                        "INSERT INTO chunks (doc_id, pos, title, text, bits, vec) VALUES (?, ?, ?, ?, ?, ?)",
+                        (cur.lastrowid, pos, str(doc.get("title") or ""), chunk, _vec_bits(vec) if vec else None, _vec_pack(vec) if vec else None),
                     )
                 counts["chunks"] += len(chunks)
             conn.commit()
@@ -6770,14 +6770,15 @@ def _semantic_keyword(conn: sqlite3.Connection, query: str, limit: int, source: 
     match = _fts_query(query)
     if not match:
         return []
-    sql = ("SELECT chunks_fts.rowid, bm25(chunks_fts) FROM chunks_fts "
+    # the title weighs twice the text; it is repeated on every chunk of its document
+    sql = ("SELECT chunks_fts.rowid, bm25(chunks_fts, 2.0, 1.0) FROM chunks_fts "
            "JOIN chunks ON chunks.id = chunks_fts.rowid JOIN docs ON docs.id = chunks.doc_id "
            "WHERE chunks_fts MATCH ?")
     params: list[Any] = [match]
     if source:
         sql += " AND docs.source = ?"
         params.append(source)
-    sql += " ORDER BY bm25(chunks_fts) LIMIT ?"
+    sql += " ORDER BY bm25(chunks_fts, 2.0, 1.0) LIMIT ?"
     params.append(limit)
     # bm25() is lower for better matches; report it as a positive score
     return [(cid, round(-score, 6)) for cid, score in conn.execute(sql, params)]
