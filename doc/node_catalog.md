@@ -25,7 +25,8 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Label**: Confluence Pages (CQL).
 - **Description**: Retrieves pages and technical documentation from Confluence Cloud through space/title searches or advanced CQL queries.
 - **Parameters**: `instance_url` (*required*), `email`, `secret`, `space_key`, `title`, `cql`, `limit`, `timeout`.
-- **Output**: Dictionary with `pages` (list of pages with `id`, `title`, `space`, `version`, `content_storage_xhtml`, `content_text` and web links).
+- **Output**: Dictionary with `pages` (list of pages with `id`, `title`, `space`, `version`, `last_modified` (ISO timestamp of the last edit), `last_modified_by` (display name), `content_storage_xhtml`, `content_text` and web links).
+- **Filtering by age**: use the `cql` parameter to filter server-side, e.g. `space = SEC AND lastmodified < now("-180d")` returns only pages not edited in the last 180 days.
 
 ### `input.git`
 - **Label**: Git Reader.
@@ -293,6 +294,8 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 ### `output.telegram`, `output.discord`, `output.slack`
 - **Labels**: Messaging and Alerts.
 - **Description**: Immediate notifications to chats, groups or channels with support for Markdown, embeds and alert formatting.
+
+- **`output.telegram` long messages**: texts over 4000 characters are split into several messages (preferably at blank lines, then newlines, then spaces). In `HTML` mode open tags are closed at the cut and reopened in the next message; in `Markdown` mode code fences are closed and reopened. `max_messages` (default 5) caps the number of messages; if more are needed the last one ends with a truncation note. On a failure the error says how many parts were already sent.
 
 ### `output.ntfy`
 - **Label**: Push Notification (ntfy.sh).

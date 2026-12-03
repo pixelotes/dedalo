@@ -558,7 +558,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "timeout": 20.0,
         },
         label='Confluence Pages (CQL)',
-        output='dict with pages (list of pages with id, title, space, url, preview), total and cql',
+        output='dict with pages (list of pages with id, title, space, url, version, last_modified, last_modified_by, preview), total and cql',
         choices_from={"secret": "secrets"},
         help={
             "instance_url": 'Confluence Cloud URL (e.g. https://your-company.atlassian.net/wiki).',
@@ -566,7 +566,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "secret": 'Name of the secret with the Atlassian API token.',
             "space_key": 'Space key (e.g. IT, SEC, DOCS).',
             "title": 'Search by title or text match.',
-            "cql": 'Optional advanced CQL query (e.g. type=page and space=SEC).',
+            "cql": 'Optional advanced CQL query (e.g. type=page and space=SEC). To filter by age: space = SEC AND lastmodified < now("-180d").',
             "limit": 'Maximum number of pages to retrieve.',
         },
     ),
@@ -2083,6 +2083,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "token_secret": "telegram-token",
             "parse_mode": "HTML",
             "silent": False,
+            "max_messages": 5,
         },
         label="Telegram",
         output='submission confirmation',
@@ -2097,6 +2098,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
         help={
             "token_secret": 'Name of the secret containing the bot token.',
             "chat_id": 'ID of the receiving chat or channel.',
+            "max_messages": 'Long texts are split into several messages (max 4096 characters each). If more than this many are needed, the rest is cut and the last one ends with a truncation note.',
         },
     ),
     "output.healthcheck": NodeSpec(

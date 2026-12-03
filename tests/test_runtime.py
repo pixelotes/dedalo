@@ -1351,7 +1351,7 @@ def test_confluence_nodes_input_and_output(monkeypatch):
                         "title": "Postura de Seguridad K8s",
                         "space": {"key": "SEC"},
                         "_links": {"webui": "/spaces/SEC/pages/20001"},
-                        "version": {"number": 1},
+                        "version": {"number": 1, "when": "2025-01-02T03:04:05.000Z", "by": {"displayName": "Ana Pérez"}},
                         "body": {"storage": {"value": "<p>Documentación de seguridad</p>"}},
                     }]
                 }
@@ -1414,6 +1414,8 @@ def test_confluence_nodes_input_and_output(monkeypatch):
     assert r_conf_in.ok
     assert r_conf_in.data["total"] == 1
     assert r_conf_in.data["pages"][0]["title"] == "Postura de Seguridad K8s"
+    assert r_conf_in.data["pages"][0]["last_modified"] == "2025-01-02T03:04:05.000Z"
+    assert r_conf_in.data["pages"][0]["last_modified_by"] == "Ana Pérez"
 
     # 2. Probar output.confluence_page
     mock_input = runtime.NodeResult("ok", data="Texto del reporte para Confluence")
