@@ -46,7 +46,7 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Commands**: `commands` lists what starts the flow (`/gym,/g`; matched case-insensitively, `@botname` ignored). A flow with empty `commands` is the bot's default flow, which answers plain text. The bot answers `/help` by itself with the commands and the `description` of each flow.
 - **Parameters**: `token_secret` (`telegram-token`), `chats`, `commands`, `description`, `documents` (`off` or `text`: extract the text of a sent file with the document extractor, up to 20 MB), `max_chars` (20000, cap of the extracted text), `reply_on_error` (reply in the chat when the flow fails, on).
 - **Output**: Dictionary `{source: "telegram", chat_id, user: {id, username, name}, text, command, args, message_id, reply_to_text, date}` plus, when they apply, `callback: {data, message_id}` (a button press), `document` (the extractor result, with `documents: text`) and `photo: {file_id, width, height}`. A manual run returns a sample message (`/gym press banca 4x8 80`). The trigger type in the history is `telegram`.
-- **Limits**: not available in the standalone Python export.
+- **Limits**: not available in the standalone Python export. A flow saved or enabled starts listening on the scheduler's next tick (up to 30 s). Delivery is at most once: messages already taken from Telegram but not yet run are lost if Dédalo stops. An approval asked from a separate process (CLI script) while Dédalo polls the same bot gets a 409 from Telegram; use another bot for those. Bot status (without tokens): `GET /api/telegram/status`.
 
 ### `input.webhook`
 - **Label**: Incoming Webhook.

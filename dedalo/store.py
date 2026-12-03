@@ -104,7 +104,7 @@ def _graph_facts(graph_file: Path) -> dict[str, Any]:
 
 def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
     """Grupo del listado, según cómo arranca el flujo. Un flujo llamado por otros que además tiene
-    cron sigue siendo automático; `input.webhook` solo cuenta si nadie lo llama, porque los sub-flujos
+    cron sigue siendo automático; `input.webhook` e `input.telegram` solo cuentan si nadie lo llama, porque los sub-flujos
     lo usan para leer el payload."""
     if facts["mcp"]:
         return "tool"
@@ -112,7 +112,7 @@ def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
         return "auto"
     if entry["used_by"]:
         return "piece"
-    return "auto" if facts["webhook"] else "manual"
+    return "auto" if facts["webhook"] or facts.get("telegram") else "manual"
 
 
 def list_flows() -> list[dict[str, Any]]:

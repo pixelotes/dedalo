@@ -20,10 +20,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - It waits 1, 2, 4… seconds, or what `Retry-After` asks for, up to 60 s.
   - 429 and 503 are retried with any method. Other server errors, timeouts and dropped connections are retried only for idempotent methods, so a POST is never repeated after it may have been processed.
 - `tool.document` gives an agent the tools `read_document` (a URL on `allowed_hosts`, with `*.` for subdomains, or a file in the documents folder) and `list_documents`. Both are read-only and use the same extractor as `input.document`; the secret goes only to the original host.
+- `input.telegram` starts a flow from a Telegram message.
+  - **Polling:** the scheduler long-polls each bot, with no public URL and no extra thread, in both server and `--daemon` mode.
+  - **Routing:** commands (`/gym`) go to the flow that declares them, plain text goes to the bot's default flow, and `/help` lists the commands. Only chats on the allow list are heard.
+  - **Order:** messages from one chat run in order.
+  - **Feedback:** the bot shows "typing…" while the flow runs, and replies with an error message when the flow fails.
+  - **Documents:** with `documents: text`, a sent document reaches the flow as extracted text.
+  - **Startup:** the read position is kept across restarts, and old messages are skipped the first time a bot is enabled.
+  - **Status:** `GET /api/telegram/status` shows each bot's status, without tokens.
+- `output.telegram` replies to the chat that triggered the flow when `chat_id` is empty. It can quote the message (`reply_to`) and add `buttons` (`Deshacer=undo:{id}`): a press runs the same flow again with `callback.data`.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
 ### Changed
 
+- Human approvals on Telegram go through the bot reader when Dédalo is already polling that bot, so the two never take each other's updates.
 - The Docker image includes `poppler-utils` for PDF text extraction.
 - `output.telegram` splits long texts into several messages instead of cutting them at 4000 characters. It cuts at paragraphs or lines, closes and reopens HTML tags and Markdown code fences, and stops at `max_messages` (5) with a truncation note.
 

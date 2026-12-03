@@ -7,6 +7,7 @@ Permite ejecutar periódicamente los flujos activos que tengan una expresión cr
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -263,7 +264,7 @@ class Scheduler:
             try:
                 await self._telegram_hub().reconcile()
             except Exception:
-                pass
+                logging.getLogger(__name__).exception("Telegram hub reconcile failed")
 
             # Purga automática de ejecuciones de más de 30 días cada 24 horas (86400 segundos)
             if time.time() - self._last_purge >= self.purge_interval:

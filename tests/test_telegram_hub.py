@@ -107,7 +107,7 @@ _UID = iter(range(1000, 100000))
 def msg_update(text: str = "", chat: int = 42, **extra: Any) -> dict[str, Any]:
     uid = next(_UID)
     message = {"message_id": uid, "date": int(time.time()), "chat": {"id": chat, "type": "private"},
-               "from": {"id": 7, "is_bot": False, "first_name": "Raúl", "last_name": "G", "username": "raul"}}
+               "from": {"id": 7, "is_bot": False, "first_name": "Ana", "last_name": "G", "username": "ana"}}
     if text:
         message["text"] = text
     message.update(extra)
@@ -184,7 +184,7 @@ async def test_command_routing_with_botname_and_payload():
     assert payload["source"] == "telegram" and payload["chat_id"] == "42"
     assert payload["command"] == "/g" and payload["args"] == "3x10 squat"
     assert payload["text"] == "/G@Dedalo_Bot 3x10 squat" and payload["reply_to_text"] == "earlier"
-    assert payload["user"] == {"id": "7", "username": "raul", "name": "Raúl G"}
+    assert payload["user"] == {"id": "7", "username": "ana", "name": "Ana G"}
     assert isinstance(payload["message_id"], int) and payload["date"]
     assert fake.sent("sendChatAction") == [{"chat_id": "42", "action": "typing"}]
     assert bot.hub.run_history["gym"]["status"] == "ok"
@@ -254,13 +254,13 @@ async def test_flow_button_callback_routes_by_flow_ref():
     fake, runs = FakeTelegram(), Runs()
     bot = await make_bot([route("gym", "/gym"), route("chat")], fake, runs)
     data = runtime.TG_CALLBACK_PREFIX + runtime._tg_flow_ref("gym") + ":done:3"
-    cq = {"id": "cq1", "data": data, "from": {"id": 7, "username": "raul"},
+    cq = {"id": "cq1", "data": data, "from": {"id": 7, "username": "ana"},
           "message": {"message_id": 55, "chat": {"id": 42}, "text": "Workout saved", "from": {"id": 1, "is_bot": True}}}
     await bot.handle_updates([{"update_id": 1, "callback_query": cq}])
     await drain(bot)
     fid, _, payload = runs.calls[0]
     assert fid == "gym" and payload["text"] == "" and payload["callback"] == {"data": "done:3", "message_id": 55}
-    assert payload["user"]["username"] == "raul" and payload["reply_to_text"] == "Workout saved"
+    assert payload["user"]["username"] == "ana" and payload["reply_to_text"] == "Workout saved"
     assert fake.sent("answerCallbackQuery") == [{"callback_query_id": "cq1"}]
 
     cq2 = dict(cq, id="cq2", message=dict(cq["message"], chat={"id": 666}))  # chat not allowed
@@ -466,9 +466,9 @@ async def test_approval_callback_is_delivered_by_the_hub(monkeypatch):
         await bot.handle_updates([cq(1, 999, "mallory")])  # another chat: does not count
         await asyncio.sleep(0.05)
         assert th.is_alive()
-        await bot.handle_updates([cq(2, 42, "raul")])
+        await bot.handle_updates([cq(2, 42, "ana")])
         await asyncio.to_thread(th.join, 10)
-    assert result["r"] == (True, "approved by raul")
+    assert result["r"] == (True, "approved by ana")
     assert len(fake.sent("answerCallbackQuery")) == 2
     assert nonce not in runtime._TG_PENDING and not runtime._TG_ANSWERS
     await bot.close()
