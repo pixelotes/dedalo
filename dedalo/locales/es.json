@@ -1179,5 +1179,15 @@
  "Path outside the documents folder: '{path}'": "Ruta fuera de la carpeta de documentos: '{path}'",
  "File or folder not found in the documents folder: '{path}'": "Fichero o carpeta no encontrado en la carpeta de documentos: '{path}'",
  "Could not save the processed files: {exc}": "No se pudieron guardar los ficheros procesados: {exc}",
- "All documents failed. First error: {error}": "Todos los documentos fallaron. Primer error: {error}"
+ "All documents failed. First error: {error}": "Todos los documentos fallaron. Primer error: {error}",
+ "the reference needs a secret=<name> parameter with the client secret": "la referencia necesita un parámetro secret=<nombre> con el client secret",
+ "client secret {name!r} does not exist or is empty": "el client secret {name!r} no existe o está vacío",
+ "the token endpoint answered HTTP {status}{detail}": "el endpoint de tokens respondió HTTP {status}{detail}",
+ "the token endpoint did not return an access_token": "el endpoint de tokens no devolvió un access_token",
+ "entra references look like entra://tenant/client_id?scope=...&secret=name": "las referencias entra tienen la forma entra://tenant/client_id?scope=...&secret=nombre",
+ "authority must be a plain host name such as login.microsoftonline.us": "authority debe ser un nombre de host sin más, como login.microsoftonline.us",
+ "oauth2 references look like oauth2://host/path?client_id=...&secret=name": "las referencias oauth2 tienen la forma oauth2://host/ruta?client_id=...&secret=nombre",
+ "the client secret {name!r} cannot itself be an entra:// or oauth2:// reference": "el client secret {name!r} no puede ser a su vez una referencia entra:// u oauth2://",
+ "client secret {name!r}: {error}": "client secret {name!r}: {error}",
+ "could not reach the token endpoint: {error}": "no se pudo contactar con el endpoint de tokens: {error}"
 }
