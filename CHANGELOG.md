@@ -4,6 +4,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `input.http_call` fills `{field}` placeholders in the URL from the input data, URL-encoded. A list input makes one request per item, up to `max_items`, with an optional `delay` between requests.
+- `input.http_call` can follow pagination (`odata` with `@odata.nextLink`, or `link` with the `Link` header as GitHub uses) and return every item as one list, capped by `max_pages` and `max_items`. It never follows a next link to another host, so the secret is not sent elsewhere.
+- `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
+
+### Changed
+
+- `output.telegram` splits long texts into several messages instead of cutting them at 4000 characters. It cuts at paragraphs or lines, closes and reopens HTML tags and Markdown code fences, and stops at `max_messages` (5) with a truncation note.
+
 ## [0.1.1] - 2026-11-29
 
 ### Added
