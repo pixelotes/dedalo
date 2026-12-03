@@ -6526,6 +6526,356 @@ def tool_classifier(
     return _tool_descriptor("classifier", store=store, labels=labels, max_examples=max_examples, prefix=prefix, approval=approval)
 
 
+# -- Semantic store: keyword (SQLite FTS5) and optional embedding search over documents --------
+# One SQLite file per store in data/state/semantic/. Keyword search needs nothing but the stdlib.
+# Embeddings come from the same OpenAI-compatible endpoint as transform.classify; no model runs in
+# this process. Each chunk keeps its vector twice: sign bits (1 bit per dimension) for a fast
+# Hamming pre-filter over the whole store, and unit float16 for the exact re-rank of the best few.
+# Rows are streamed from SQLite, so memory stays flat whatever the size of the store.
+
+SEMANTIC_CHUNK_CHARS = 800
+SEMANTIC_RERANK = 200
+SEMANTIC_RRF_K = 60
+SEMANTIC_EMBED_GROUP = 64
+SEMANTIC_MODES = ("auto", "keyword", "semantic", "hybrid")
+_SEMANTIC_LOCK = threading.Lock()
+
+
+def _semantic_path(store: str) -> Path:
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "_", str(store or "")).strip("_") or "default"
+    return Path("data/state") / "semantic" / f"{clean[:80]}.sqlite"
+
+
+def _semantic_db(store: str) -> sqlite3.Connection:
+    path = _semantic_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10.0)
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA cache_size = -2000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS docs (
+            id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, source TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', meta TEXT NOT NULL DEFAULT '{}',
+            hash TEXT NOT NULL, added INTEGER NOT NULL, seen INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS docs_source ON docs(source);
+        CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+            pos INTEGER NOT NULL, text TEXT NOT NULL, bits BLOB, vec BLOB);
+        CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
+        CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+            text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+        CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+            INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+        CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+            INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+    """)
+    return conn
+
+
+def _semantic_info(conn: sqlite3.Connection) -> dict[str, str]:
+    return {k: v for k, v in conn.execute("SELECT key, value FROM info")}
+
+
+def _semantic_chunks(text: str, size: int = SEMANTIC_CHUNK_CHARS) -> list[str]:
+    """Splits text into chunks of about `size` characters at paragraph, line, sentence or word
+    boundaries. Each chunk after the first starts with the last sentence of the previous one, so a
+    fact split across a cut is still found."""
+    size = max(200, int(size or SEMANTIC_CHUNK_CHARS))
+    text = re.sub(r"[ \t]+\n", "\n", str(text or "")).strip()
+    if not text:
+        return []
+    pieces: list[str] = []
+    for para in re.split(r"\n\s*\n", text):
+        para = para.strip()
+        while len(para) > size:
+            window = para[:size]
+            cut = max(window.rfind("\n"), window.rfind(". "), window.rfind("? "), window.rfind("! "))
+            if cut < size // 2:
+                cut = window.rfind(" ")
+            if cut < size // 2:
+                cut = size - 1
+            pieces.append(para[:cut + 1].strip())
+            para = para[cut + 1:].strip()
+        if para:
+            pieces.append(para)
+    chunks: list[str] = []
+    current = ""
+    for piece in pieces:
+        if current and len(current) + 2 + len(piece) > size:
+            chunks.append(current)
+            tail = re.split(r"(?<=[.!?])\s+", current)[-1]
+            current = tail if len(tail) < size // 4 and tail != current else ""
+        current = f"{current}\n\n{piece}" if current else piece
+    if current and (not chunks or current != chunks[-1]):
+        chunks.append(current)
+    return chunks
+
+
+def _vec_bits(vec: list[float]) -> bytes:
+    """Sign of every dimension packed as bits: 128 bytes for 1024 dimensions."""
+    out = 0
+    for i, x in enumerate(vec):
+        if x > 0:
+            out |= 1 << i
+    return out.to_bytes((len(vec) + 7) // 8, "little")
+
+
+def _semantic_embedder(*, llm: str, url: str, model: str, secret: str, timeout: float, dims: int = 0) -> tuple[str, Callable[[list[str]], list[list[float]]]]:
+    """(model id recorded in the store, embed function). `dims` keeps only the first dimensions,
+    for models trained to allow it (nomic, bge-m3, text-embedding-3)."""
+    model_name = (model or os.environ.get("DEDALO_EMBED_MODEL", "")).strip()
+    if not model_name:
+        raise ValueError(tr("No embedding model: set 'model' on the node or DEDALO_EMBED_MODEL"))
+    keep = max(0, int(dims or 0))
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        vectors = _embed_texts(texts, llm=llm, url=url, model=model_name, secret=secret, timeout=timeout)
+        return [v[:keep] for v in vectors] if keep else vectors
+
+    return (f"{model_name}@{keep}" if keep else model_name), embed
+
+
+def _semantic_check_model(conn: sqlite3.Connection, model_id: str) -> None:
+    stored = _semantic_info(conn).get("model")
+    if stored and stored != model_id:
+        raise ValueError(tr("Store was built with embedding model '{stored}', not '{model}'. Use the same model or a new store.", stored=stored, model=model_id))
+    if not stored:
+        conn.execute("INSERT OR REPLACE INTO info (key, value) VALUES ('model', ?)", (model_id,))
+
+
+def _semantic_upsert(
+    store: str,
+    docs: list[dict[str, Any]],
+    *,
+    embed: tuple[str, Callable[[list[str]], list[list[float]]]] | None = None,
+    chunk_chars: int = SEMANTIC_CHUNK_CHARS,
+) -> dict[str, int]:
+    """Adds or updates documents ({key, text, title, source, url, meta}). A document whose text
+    and title did not change is only marked as seen, so it costs no embedding call. Embeddings
+    are requested outside the store lock, in groups, so memory is bounded by the group size."""
+    counts = {"added": 0, "updated": 0, "unchanged": 0, "chunks": 0, "embedded": 0}
+    now = int(time.time())
+    model_id, embed_fn = embed if embed else ("", None)
+    todo: list[tuple[dict[str, Any], str, list[str]]] = []
+    with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+        if embed_fn:
+            _semantic_check_model(conn, model_id)
+            conn.commit()
+        for doc in docs:
+            key = str(doc.get("key") or "").strip()
+            text = str(doc.get("text") or "")
+            if not key or not text.strip():
+                continue
+            digest = hashlib.sha1(f"{doc.get('title') or ''}\x00{text}".encode("utf-8")).hexdigest()
+            row = conn.execute("SELECT id, hash FROM docs WHERE key = ?", (key,)).fetchone()
+            has_vectors = row is not None and conn.execute("SELECT 1 FROM chunks WHERE doc_id = ? AND vec IS NULL LIMIT 1", (row[0],)).fetchone() is None
+            if row is not None and row[1] == digest and (has_vectors or not embed_fn):
+                conn.execute("UPDATE docs SET seen = ? WHERE id = ?", (now, row[0]))
+                counts["unchanged"] += 1
+                continue
+            counts["updated" if row is not None else "added"] += 1
+            todo.append((doc, digest, _semantic_chunks(text, chunk_chars)))
+        conn.commit()
+
+    def write(group: list[tuple[dict[str, Any], str, list[str]]], vectors: list[list[float]] | None) -> None:
+        it = iter(vectors or [])
+        with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+            for doc, digest, chunks in group:
+                key = str(doc["key"]).strip()
+                meta = json.dumps(doc.get("meta") or {}, ensure_ascii=False, default=str)
+                conn.execute("DELETE FROM docs WHERE key = ?", (key,))
+                cur = conn.execute(
+                    "INSERT INTO docs (key, source, title, url, meta, hash, added, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (key, str(doc.get("source") or ""), str(doc.get("title") or ""), str(doc.get("url") or ""), meta, digest, now, now),
+                )
+                for pos, chunk in enumerate(chunks):
+                    vec = next(it) if vectors is not None else None
+                    conn.execute(
+                        "INSERT INTO chunks (doc_id, pos, text, bits, vec) VALUES (?, ?, ?, ?, ?)",
+                        (cur.lastrowid, pos, chunk, _vec_bits(vec) if vec else None, _vec_pack(vec) if vec else None),
+                    )
+                counts["chunks"] += len(chunks)
+            conn.commit()
+
+    group: list[tuple[dict[str, Any], str, list[str]]] = []
+    pending = 0
+    for entry in todo + [None]:  # type: ignore[list-item]
+        if entry is not None:
+            group.append(entry)
+            pending += len(entry[2])
+        if group and (entry is None or pending >= SEMANTIC_EMBED_GROUP):
+            vectors = None
+            if embed_fn:
+                texts = [f"{d.get('title') or ''}\n{c}".strip() for d, _h, chunks in group for c in chunks]
+                vectors = embed_fn(texts) if texts else []
+                if len(vectors) != len(texts):
+                    raise RuntimeError(tr("Embeddings API returned {got} vectors for {sent} texts", got=len(vectors), sent=len(texts)))
+                counts["embedded"] += len(texts)
+            write(group, vectors)
+            group, pending = [], 0
+    return counts
+
+
+def _semantic_delete(store: str, *, keys: list[str] | None = None, source: str | None = None, keep_keys: list[str] | None = None, not_seen_days: float = 0) -> int:
+    """Deletes documents by key, every document of a source except `keep_keys`, or documents not
+    seen for `not_seen_days`. Returns how many were deleted."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if keys is not None:
+        if not keys:
+            return 0
+        clauses.append(f"key IN ({','.join('?' * len(keys))})")
+        params.extend(keys)
+    if source is not None:
+        clauses.append("source = ?")
+        params.append(source)
+        if keep_keys is not None:
+            if keep_keys:
+                clauses.append(f"key NOT IN ({','.join('?' * len(keep_keys))})")
+                params.extend(keep_keys)
+    if not_seen_days and float(not_seen_days) > 0:
+        clauses.append("seen < ?")
+        params.append(int(time.time() - float(not_seen_days) * 86400))
+    if not clauses:
+        return 0
+    with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+        n = conn.execute(f"DELETE FROM docs WHERE {' AND '.join(clauses)}", params).rowcount
+        conn.commit()
+    return int(n or 0)
+
+
+def _semantic_stats(store: str) -> dict[str, Any]:
+    with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+        docs = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+        chunks, vectors = conn.execute("SELECT COUNT(*), COUNT(vec) FROM chunks").fetchone()
+        sources = [r[0] for r in conn.execute("SELECT DISTINCT source FROM docs WHERE source != '' ORDER BY source LIMIT 50")]
+        model = _semantic_info(conn).get("model", "")
+    return {"store": store, "documents": docs, "chunks": chunks, "embedded_chunks": vectors, "model": model, "sources": sources}
+
+
+def _fts_query(query: str) -> str:
+    """User text as a safe FTS5 query: every word quoted and joined with OR, ranked by BM25.
+    Words of 4+ letters also match as a prefix, so "contraseña" finds "contraseñas"."""
+    words = re.findall(r"\w+", str(query or "").lower())
+    seen: list[str] = []
+    for w in words:
+        if (len(w) > 1 or w.isdigit()) and w not in seen:
+            seen.append(w)
+    return " OR ".join(f'"{w}"*' if len(w) >= 4 and not w.isdigit() else f'"{w}"' for w in seen[:32])
+
+
+def _semantic_keyword(conn: sqlite3.Connection, query: str, limit: int, source: str) -> list[tuple[int, float]]:
+    match = _fts_query(query)
+    if not match:
+        return []
+    sql = ("SELECT chunks_fts.rowid, bm25(chunks_fts) FROM chunks_fts "
+           "JOIN chunks ON chunks.id = chunks_fts.rowid JOIN docs ON docs.id = chunks.doc_id "
+           "WHERE chunks_fts MATCH ?")
+    params: list[Any] = [match]
+    if source:
+        sql += " AND docs.source = ?"
+        params.append(source)
+    sql += " ORDER BY bm25(chunks_fts) LIMIT ?"
+    params.append(limit)
+    # bm25() is lower for better matches; report it as a positive score
+    return [(cid, round(-score, 6)) for cid, score in conn.execute(sql, params)]
+
+
+def _semantic_vector(conn: sqlite3.Connection, qvec: list[float], limit: int, source: str) -> list[tuple[int, float]]:
+    norm = math.sqrt(sum(x * x for x in qvec)) or 1.0
+    unit = [x / norm for x in qvec]
+    qbits = int.from_bytes(_vec_bits(unit), "little")
+    sql = "SELECT chunks.id, chunks.bits FROM chunks"
+    params: list[Any] = []
+    if source:
+        sql += " JOIN docs ON docs.id = chunks.doc_id WHERE chunks.bits IS NOT NULL AND docs.source = ?"
+        params.append(source)
+    else:
+        sql += " WHERE chunks.bits IS NOT NULL"
+    nbytes = (len(unit) + 7) // 8
+    distances = (
+        ((int.from_bytes(raw, "little") ^ qbits).bit_count(), cid)
+        for cid, raw in conn.execute(sql, params) if len(raw) == nbytes
+    )
+    candidates = heapq.nsmallest(max(SEMANTIC_RERANK, limit), distances)
+    if not candidates:
+        return []
+    ids = [cid for _d, cid in candidates]
+    scored = []
+    for cid, raw in conn.execute(f"SELECT id, vec FROM chunks WHERE id IN ({','.join('?' * len(ids))})", ids):
+        vec = _vec_unpack(raw)
+        if len(vec) == len(unit):
+            scored.append((cid, round(_dot(unit, vec), 4)))
+    scored.sort(key=lambda t: t[1], reverse=True)
+    return scored[:limit]
+
+
+def _semantic_search(
+    store: str,
+    query: str,
+    *,
+    mode: str = "auto",
+    k: int = 5,
+    source: str = "",
+    min_score: float = 0.0,
+    embed: tuple[str, Callable[[list[str]], list[list[float]]]] | None = None,
+) -> dict[str, Any]:
+    """Searches a store. `auto` is hybrid when the store has vectors and an embedder is given,
+    otherwise keyword. Hybrid merges both rankings by reciprocal rank (RRF), so their scores never
+    need to be compared. `min_score` applies to the cosine similarity in semantic mode only."""
+    mode = str(mode or "auto").strip().lower()
+    if mode not in SEMANTIC_MODES:
+        raise ValueError(tr("Invalid search mode '{mode}' (use auto, keyword, semantic or hybrid)", mode=mode))
+    k = max(1, min(int(k or 5), 50))
+    query = str(query or "").strip()
+    if not query:
+        return {"query": "", "mode": mode, "results": []}
+    with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+        has_vectors = conn.execute("SELECT 1 FROM chunks WHERE vec IS NOT NULL LIMIT 1").fetchone() is not None
+        stored_model = _semantic_info(conn).get("model", "")
+    if mode == "auto":
+        mode = "hybrid" if (has_vectors and embed) else "keyword"
+    if mode in ("semantic", "hybrid"):
+        if not embed:
+            raise ValueError(tr("Search mode '{mode}' needs an embedding model", mode=mode))
+        if stored_model and stored_model != embed[0]:
+            raise ValueError(tr("Store was built with embedding model '{stored}', not '{model}'. Use the same model or a new store.", stored=stored_model, model=embed[0]))
+    qvec = embed[1]([query])[0] if mode in ("semantic", "hybrid") and embed else None
+
+    pool = k if mode != "hybrid" else max(k * 4, 20)
+    with _SEMANTIC_LOCK, contextlib.closing(_semantic_db(store)) as conn:
+        keyword = _semantic_keyword(conn, query, pool, source) if mode in ("keyword", "hybrid") else []
+        vector = _semantic_vector(conn, qvec, pool, source) if qvec is not None else []
+        if mode == "semantic" and min_score:
+            vector = [(cid, s) for cid, s in vector if s >= float(min_score)]
+        if mode == "hybrid":
+            fused: dict[int, float] = defaultdict(float)
+            for ranking in (keyword, vector):
+                for rank, (cid, _s) in enumerate(ranking):
+                    fused[cid] += 1.0 / (SEMANTIC_RRF_K + rank + 1)
+            ranked = sorted(fused.items(), key=lambda t: t[1], reverse=True)[:k]
+            ranked = [(cid, round(s, 5)) for cid, s in ranked]
+        else:
+            ranked = (keyword or vector)[:k]
+        results = []
+        for cid, score in ranked:
+            row = conn.execute(
+                "SELECT docs.key, docs.title, docs.url, docs.source, docs.meta, chunks.pos, chunks.text, docs.seen "
+                "FROM chunks JOIN docs ON docs.id = chunks.doc_id WHERE chunks.id = ?", (cid,)).fetchone()
+            if row is None:
+                continue
+            try:
+                meta = json.loads(row[4])
+            except ValueError:
+                meta = {}
+            results.append({"key": row[0], "title": row[1], "url": row[2], "source": row[3], "meta": meta,
+                            "chunk": row[5], "text": row[6], "score": score,
+                            "seen": datetime.datetime.fromtimestamp(row[7], datetime.timezone.utc).isoformat(timespec="seconds")})
+    return {"query": query, "mode": mode, "results": results}
+
+
 _TOOL_BUILDERS: dict[str, Callable[[dict[str, Any], Any], list[AgentTool]]] = {
     "mail": _build_mail_tools,
     "http": _build_http_tools,
