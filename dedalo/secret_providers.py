@@ -5,9 +5,11 @@ Supported references:
     file:///run/secrets/name           file (Docker/systemd secret)
     op://Vault/Item/field              1Password, through the `op` CLI (service account)
     vault://mount/path/to/secret#field HashiCorp Vault / OpenBao (KV v2) over HTTP
+    entra://tenant/client_id?scope=...&secret=name     Microsoft Entra ID client-credentials token
+    oauth2://host/path?client_id=...&secret=name       generic OAuth2 client-credentials token
 
 Resolved values live only in an in-memory cache (TTL `DEDALO_SECRETS_CACHE_TTL`, default 300 s,
-0 disables it), are never logged and never written to disk. Providers are imported lazily, so
+0 disables it; OAuth2 tokens are always cached until they expire), are never logged and never written to disk. Providers are imported lazily, so
 nothing here costs anything unless a reference is actually used.
 """
 
@@ -19,18 +21,27 @@ import shutil
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from dedalo.i18n import tr
 
-REFERENCE = re.compile(r"^(env|file|op|vault)://\S+$")
+REFERENCE = re.compile(r"^(env|file|op|vault|entra|oauth2)://\S+$")
 
 _ERROR_TTL = 5.0  # failures are cached briefly so a dead store is not hammered (rate limits)
 
 _cache: dict[str, tuple[float, str | None, str | None]] = {}  # ref -> (expires, value, error)
 _lock = threading.Lock()
 _ref_locks: dict[str, threading.Lock] = {}
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """A provider may return this instead of a str to set its own cache lifetime (seconds)."""
+
+    value: str
+    ttl: float
 
 
 class ProviderError(Exception):
@@ -140,7 +151,104 @@ def _vault(ref: str) -> str:
     return str(value)
 
 
-_PROVIDERS = {"env": _env, "file": _file, "op": _op, "vault": _vault}
+_TENANT = re.compile(r"^(?:[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?)$")
+_HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*(?::\d{1,5})?$")
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9._~@:/+-]{1,256}$")
+_TOKEN_SCHEMES = ("entra", "oauth2")
+
+
+def _token_ttl(expires_in: object) -> float:
+    try:
+        seconds = float(expires_in)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 3000.0
+    if seconds <= 0:
+        return 3000.0
+    return max(60.0, seconds - 300.0)
+
+
+def _client_secret(name: str) -> str:
+    from dedalo import secrets  # lazy: secrets imports this module
+
+    if not name:
+        raise ProviderError(tr("the reference needs a secret=<name> parameter with the client secret"))
+    try:
+        if secrets.kind(name) in _TOKEN_SCHEMES:
+            raise ProviderError(tr("the client secret {name!r} cannot itself be an entra:// or oauth2:// reference", name=name))
+        value = secrets.get(name)
+    except secrets.SecretError as exc:
+        raise ProviderError(tr("client secret {name!r}: {error}", name=name, error=exc)) from exc
+    if not value:
+        raise ProviderError(tr("client secret {name!r} does not exist or is empty", name=name))
+    return value
+
+
+def _query(ref: str) -> dict[str, str]:
+    parts = urlsplit(ref)
+    return {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=False).items()}
+
+
+def _token_request(url: str, form: dict[str, str], *, entra: bool) -> Resolved:
+    import httpx
+
+    try:
+        resp = httpx.post(url, data=form, headers={"Accept": "application/json"}, timeout=_timeout("DEDALO_OAUTH_TIMEOUT", 15.0))
+    except httpx.HTTPError as exc:
+        raise ProviderError(tr("could not reach the token endpoint: {error}", error=type(exc).__name__)) from exc
+    try:
+        data = resp.json()
+        if not isinstance(data, dict):
+            data = {}
+    except ValueError:
+        data = {}
+    if resp.status_code != 200:
+        detail = ""
+        if data.get("error"):
+            detail = str(data["error"])[:80]
+            desc = str(data.get("error_description") or "").strip().splitlines()
+            if desc:
+                detail += ": " + desc[0][:200]
+        raise ProviderError(
+            tr("the token endpoint answered HTTP {status}{detail}", status=resp.status_code, detail=f" ({detail})" if detail else "")
+        )
+    token = data.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ProviderError(tr("the token endpoint did not return an access_token"))
+    return Resolved(token, _token_ttl(data.get("expires_in")))
+
+
+def _entra(ref: str) -> Resolved:
+    parts = urlsplit(ref)
+    tenant, _, client_id = parts.path.strip("/").partition("/") if parts.netloc == "" else (parts.netloc, "", parts.path.strip("/"))
+    if not (_TENANT.match(tenant) and _CLIENT_ID.match(client_id)):
+        raise ProviderError(tr("entra references look like entra://tenant/client_id?scope=...&secret=name"))
+    q = _query(ref)
+    authority = q.get("authority", "login.microsoftonline.com")
+    if not _HOST.match(authority) or ":" in authority:
+        raise ProviderError(tr("authority must be a plain host name such as login.microsoftonline.us"))
+    form = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": _client_secret(q.get("secret", "")),
+        "scope": q.get("scope") or "https://graph.microsoft.com/.default",
+    }
+    return _token_request(f"https://{authority}/{tenant}/oauth2/v2.0/token", form, entra=True)
+
+
+def _oauth2(ref: str) -> Resolved:
+    parts = urlsplit(ref)
+    q = _query(ref)
+    client_id = q.get("client_id", "")
+    if not (parts.netloc and _HOST.match(parts.netloc) and _CLIENT_ID.match(client_id)):
+        raise ProviderError(tr("oauth2 references look like oauth2://host/path?client_id=...&secret=name"))
+    form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": _client_secret(q.get("secret", ""))}
+    for key in ("scope", "audience"):
+        if q.get(key):
+            form[key] = q[key]
+    return _token_request(f"https://{parts.netloc}{parts.path}", form, entra=False)
+
+
+_PROVIDERS = {"env": _env, "file": _file, "op": _op, "vault": _vault, "entra": _entra, "oauth2": _oauth2}
 
 
 # -- resolution with cache --------------------------------------------------
@@ -168,12 +276,16 @@ def resolve(ref: str) -> str:
             return hit[1] or ""
         ttl = _ttl()
         try:
-            value = _PROVIDERS[scheme(ref)](ref)
+            result = _PROVIDERS[scheme(ref)](ref)
         except ProviderError as exc:
             if ttl:
                 with _lock:
                     _cache[ref] = (time.monotonic() + min(_ERROR_TTL, ttl), None, str(exc))
             raise
+        if isinstance(result, Resolved):  # tokens: cached for their lifetime even when the cache is disabled
+            value, ttl = result.value, result.ttl
+        else:
+            value = result
         if ttl:
             with _lock:
                 _cache[ref] = (time.monotonic() + ttl, value, None)
