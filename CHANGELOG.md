@@ -8,11 +8,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `input.http_call` fills `{field}` placeholders in the URL from the input data, URL-encoded. A list input makes one request per item, up to `max_items`, with an optional `delay` between requests.
 - `input.http_call` can follow pagination (`odata` with `@odata.nextLink`, or `link` with the `Link` header as GitHub uses) and return every item as one list, capped by `max_pages` and `max_items`. It never follows a next link to another host, so the secret is not sent elsewhere.
+- `input.document` turns documents into text: PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, HTML and plain text, detected by content rather than by extension.
+  - It reads a file or a folder inside the documents folder (`DEDALO_FILES_DIR`, `data/files` by default). With `only_new` it returns only new or changed files.
+  - It can also download from a URL, with the same `{field}` placeholders as `input.http_call`. The secret is dropped on redirects to another host, as SharePoint downloads through Microsoft Graph need.
+  - Office files are parsed with the standard library, in streaming and with bounded memory, and are guarded against zip bombs.
+  - PDFs use `pdftotext` (sandboxed when `DEDALO_SANDBOX` is on), then `pypdf` (`pip install 'dedalo[pdf]'`), and otherwise fail with an install hint.
+- `input.imap` with `attachments: text` returns the text of each attachment, filtered by type and size. Oversized attachments are skipped without decoding them.
+- `tool.mail` has a read action, `attachment` (`mail_attachment`), so an agent can read the text of one attachment. It is not in the default actions.
+- `tool.document` gives an agent the tools `read_document` (a URL on `allowed_hosts`, with `*.` for subdomains, or a file in the documents folder) and `list_documents`. Both are read-only and use the same extractor as `input.document`; the secret goes only to the original host.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
 ### Changed
 
+- The Docker image includes `poppler-utils` for PDF text extraction.
 - `output.telegram` splits long texts into several messages instead of cutting them at 4000 characters. It cuts at paragraphs or lines, closes and reopens HTML tags and Markdown code fences, and stops at `max_messages` (5) with a truncation note.
+
+### Fixed
+
+- Exported standalone scripts import `threading`, which flows using `input.imap` with `only_new` needed.
 
 ## [0.1.1] - 2026-11-29
 

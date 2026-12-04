@@ -31,7 +31,8 @@ The catalog includes more than 70 modular nodes (74 in total). Among the most co
 - `input.http_call` / `input.web_read`: HTTP requests with browser fingerprint impersonation and web content extraction.
 - `input.calendar`: Reads any iCalendar (`.ics`) URL, such as the secret address of a Google Calendar, expanding recurring events; the URL is kept as a secret.
 - `input.subflows`: Runs other flows in parallel, waits up to a timeout and returns each one's result, so a morning report can be built from small flows instead of one giant flow (see [Sub-flows](doc/subflows.md)).
-- `input.imap`: Email reader over IMAP with TLS support and automatic sanitization of injections and signatures.
+- `input.imap`: Email reader over IMAP with TLS support and automatic sanitization of injections and signatures; with `attachments: text` it also returns the text of PDF and Office attachments.
+- `input.document`: Turns documents (PDF, DOCX, XLSX, PPTX, ODF, HTML, text) into text, from the documents folder (`DEDALO_FILES_DIR`, by default `data/files`) or from a URL such as a SharePoint file through Microsoft Graph. Streaming and bounded memory; PDFs need `pdftotext` or `pypdf` (see below).
 - `input.web_search`: Internet search through DuckDuckGo (no API key), Tavily or Exa.
 - `input.mcp`: Makes the flow a tool with typed arguments, served to external agents by the built-in MCP server (`/mcp`) and to the harness through `tool.flow`; `output.return` marks its result (see [Flows as MCP tools](doc/mcp_server.md)).
 - `input.webhook`: Exposes the flow as an HTTP endpoint to receive external events (no built-in authentication: see [Security](#security)).
@@ -111,6 +112,15 @@ pip install -e ".[dev]"
 ```
 
 The application will be available at `http://localhost:8080`.
+
+### PDF support (optional)
+
+Office and OpenDocument files are read with the standard library. PDFs need one of these, tried in this order:
+
+1. `pdftotext` from poppler (recommended: fast, written in C, and it runs outside Dédalo's process, inside the `bwrap` sandbox when `DEDALO_SANDBOX` is on): `apt install poppler-utils` (Debian, Raspberry Pi OS) or `brew install poppler` (macOS). The Docker image includes it.
+2. `pypdf`, pure Python, slower and heavier on a Raspberry Pi: `pip install -e ".[pdf]"`.
+
+With neither installed, PDF nodes fail with a message that explains how to install them. Scanned PDFs without a text layer are reported with a warning: there is no OCR.
 
 > Dédalo has no authentication. Before exposing it beyond `localhost`, read the [Security](#security) section.
 

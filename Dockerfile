@@ -33,11 +33,12 @@ FROM python:3.15-slim-bookworm AS runner
 # For an image without it: docker build --build-arg WITH_BWRAP=0 .
 ARG WITH_BWRAP=1
 
-# Install required system binaries (git for version control nodes)
+# Install required system binaries (git for version control nodes, pdftotext for PDF text)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         ca-certificates \
         openssh-client \
+        poppler-utils \
         $([ "$WITH_BWRAP" = "1" ] && echo bubblewrap) \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
