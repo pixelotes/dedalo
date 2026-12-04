@@ -1,6 +1,7 @@
 """Tests para el runtime de Dédalo Standalone."""
 
 import datetime
+import json
 
 from dedalo import runtime
 from pathlib import Path
@@ -1351,7 +1352,7 @@ def test_confluence_nodes_input_and_output(monkeypatch):
                         "title": "Postura de Seguridad K8s",
                         "space": {"key": "SEC"},
                         "_links": {"webui": "/spaces/SEC/pages/20001"},
-                        "version": {"number": 1},
+                        "version": {"number": 1, "when": "2025-01-02T03:04:05.000Z", "by": {"displayName": "Ana Pérez"}},
                         "body": {"storage": {"value": "<p>Documentación de seguridad</p>"}},
                     }]
                 }
@@ -1414,6 +1415,8 @@ def test_confluence_nodes_input_and_output(monkeypatch):
     assert r_conf_in.ok
     assert r_conf_in.data["total"] == 1
     assert r_conf_in.data["pages"][0]["title"] == "Postura de Seguridad K8s"
+    assert r_conf_in.data["pages"][0]["last_modified"] == "2025-01-02T03:04:05.000Z"
+    assert r_conf_in.data["pages"][0]["last_modified_by"] == "Ana Pérez"
 
     # 2. Probar output.confluence_page
     mock_input = runtime.NodeResult("ok", data="Texto del reporte para Confluence")
@@ -1999,3 +2002,143 @@ def test_imap_read_flags_bulk_mail(monkeypatch, tmp_path):
     _UidIMAP.uids, _UidIMAP.validity = [5], b"1"
     res = runtime.imap_read(None, [], host="h", username="u", secret="s", only_new=True, state_scope="b")
     assert res.ok and res.data[0]["bulk"] is True
+
+
+# --- http_call: URL placeholders and pagination -------------------------------------------
+
+
+class _PageResp:
+    def __init__(self, data, status=200, headers=None):
+        self.status_code = status
+        self.headers = {"content-type": "application/json", **(headers or {})}
+        self._data = data
+        self.text = json.dumps(data)
+
+    def json(self):
+        return self._data
+
+
+def _fake_http(monkeypatch, responder):
+    """Replaces httpx.Client; `responder(url, headers)` returns a _PageResp. Returns the call log."""
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs.get("headers", {})))
+            return responder(url, kwargs.get("headers", {}))
+
+    monkeypatch.setattr(runtime.httpx, "Client", FakeClient)
+    monkeypatch.setattr(runtime, "_has_curl_cffi", lambda: False)
+    return calls
+
+
+def _inp(data):
+    return [runtime.NodeResult("ok", data=data)]
+
+
+def test_http_call_defaults_unchanged(monkeypatch):
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp({"a": 1}))
+    res = runtime.http_call(None, _inp({"id": 1}), url="https://api.example.com/x")
+    assert res.ok and res.data == {"a": 1}
+    assert [c[1] for c in calls] == ["https://api.example.com/x"]
+    # braces that are not identifiers are left alone
+    runtime.http_call(None, [], url="https://api.example.com/x?q={1}")
+    assert calls[-1][1] == "https://api.example.com/x?q={1}"
+
+
+def test_http_call_placeholder_is_url_encoded(monkeypatch):
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp({"ok": True}))
+    res = runtime.http_call(
+        None, _inp({"user": {"name": "a/b?c=d#e"}}), url="https://api.example.com/u/{user.name}/info",
+    )
+    assert res.ok and res.data == {"ok": True}
+    assert calls[0][1] == "https://api.example.com/u/a%2Fb%3Fc%3Dd%23e/info"
+
+
+def test_http_call_missing_field_is_error(monkeypatch):
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp({}))
+    res = runtime.http_call(None, _inp({"id": 1}), url="https://api.example.com/{nope}")
+    assert not res.ok and "nope" in res.error
+    assert calls == []
+
+
+def test_http_call_list_input_one_request_per_item(monkeypatch):
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp({"url": url}))
+    items = [{"id": i} for i in range(5)]
+    res = runtime.http_call(None, _inp(items), url="https://api.example.com/i/{id}", max_items=3)
+    assert res.ok and len(res.data) == 3 and len(calls) == 3
+    assert res.data[1] == {"item": {"id": 1}, "status": 200, "data": {"url": "https://api.example.com/i/1"}}
+
+
+def test_http_call_list_partial_and_total_failure(monkeypatch):
+    def responder(url, h):
+        return _PageResp({"e": 1}, status=404) if url.endswith("/2") else _PageResp({"ok": 1})
+
+    _fake_http(monkeypatch, responder)
+    res = runtime.http_call(None, _inp([{"id": 1}, {"id": 2}, {"x": 3}]), url="https://api.example.com/i/{id}")
+    assert res.ok
+    assert "data" in res.data[0] and "HTTP 404" in res.data[1]["error"] and "id" in res.data[2]["error"]
+    res = runtime.http_call(None, _inp([{"id": 2}]), url="https://api.example.com/i/{id}")
+    assert not res.ok and "HTTP 404" in res.error
+
+
+def test_http_call_odata_pagination(monkeypatch):
+    pages = {
+        "https://graph.example.com/v1/users": {"value": [1, 2], "@odata.nextLink": "https://graph.example.com/v1/users?p=2"},
+        "https://graph.example.com/v1/users?p=2": {"value": [3]},
+    }
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp(pages[url]))
+    res = runtime.http_call(None, [], url="https://graph.example.com/v1/users", pagination="odata")
+    assert res.ok and res.data == [1, 2, 3] and len(calls) == 2
+    res = runtime.http_call(None, [], url="https://graph.example.com/v1/users", pagination="odata", max_items=2)
+    assert res.data == [1, 2]
+
+
+def test_http_call_link_header_pagination_and_max_pages(monkeypatch):
+    def responder(url, h):
+        n = int(url.rsplit("=", 1)[1]) if "=" in url else 1
+        link = f'<https://api.example.com/r?page={n + 1}>; rel="next", <https://api.example.com/r?page=9>; rel="last"'
+        return _PageResp([n], headers={"Link": link})
+
+    calls = _fake_http(monkeypatch, responder)
+    res = runtime.http_call(None, [], url="https://api.example.com/r", pagination="link", max_pages=3)
+    assert res.ok and res.data == [1, 2, 3] and len(calls) == 3
+
+
+def test_http_call_pagination_items_path_and_per_item(monkeypatch):
+    _fake_http(monkeypatch, lambda url, h: _PageResp({"items": [url[-1]]}))
+    res = runtime.http_call(None, _inp([{"id": 1}, {"id": 2}]), url="https://api.example.com/r/{id}",
+                            pagination="link", items_path="items")
+    assert res.ok and [r["data"] for r in res.data] == [["1"], ["2"]]
+    res = runtime.http_call(None, [], url="https://api.example.com/r", pagination="odata")
+    assert not res.ok and "items_path" in res.error
+
+
+def test_http_call_pagination_refuses_other_host(monkeypatch):
+    def responder(url, h):
+        return _PageResp({"value": [1], "@odata.nextLink": "https://evil.example.net/steal"})
+
+    calls = _fake_http(monkeypatch, responder)
+    monkeypatch.setattr(runtime.secrets, "get", lambda name: "tok123")
+    res = runtime.http_call(None, [], url="https://graph.example.com/v1/users", pagination="odata", secret="s")
+    assert res.ok and res.data == [1]
+    assert [c[1] for c in calls] == ["https://graph.example.com/v1/users"]
+    assert calls[0][2]["Authorization"] == "Bearer tok123"
+    # a different port counts as another host
+    assert runtime._origin("https://a.example.com/x") != runtime._origin("https://a.example.com:8443/x")
+
+
+def test_http_call_internal_callers_do_not_expand_urls(monkeypatch):
+    calls = _fake_http(monkeypatch, lambda url, h: _PageResp("<html></html>"))
+    res = runtime.web_read(None, [], url="https://api.example.com/{id}")
+    assert res.ok
+    assert calls[0][1] == "https://api.example.com/{id}"

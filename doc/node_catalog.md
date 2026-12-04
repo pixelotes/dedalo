@@ -25,7 +25,8 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Label**: Confluence Pages (CQL).
 - **Description**: Retrieves pages and technical documentation from Confluence Cloud through space/title searches or advanced CQL queries.
 - **Parameters**: `instance_url` (*required*), `email`, `secret`, `space_key`, `title`, `cql`, `limit`, `timeout`.
-- **Output**: Dictionary with `pages` (list of pages with `id`, `title`, `space`, `version`, `content_storage_xhtml`, `content_text` and web links).
+- **Output**: Dictionary with `pages` (list of pages with `id`, `title`, `space`, `version`, `last_modified` (ISO timestamp of the last edit), `last_modified_by` (display name), `body_storage` (XHTML), `text_preview` (plain text, first 2,000 characters) and `url`).
+- **Filtering by age**: use the `cql` parameter to filter server-side, e.g. `space = SEC AND lastmodified < now("-180d")` returns only pages not edited in the last 180 days.
 
 ### `input.git`
 - **Label**: Git Reader.
@@ -47,7 +48,9 @@ Dédalo has **76 modular nodes** grouped into three families:
 ### `input.http_call`
 - **Label**: Fetch from an API / Web.
 - **Description**: Makes HTTP requests (GET, POST, PUT, DELETE) with flexible authentication and a dual engine: standard `httpx` or `curl_cffi` for TLS fingerprint impersonation and anti-bot evasion (Cloudflare).
-- **Parameters**: `url` (*required*), `method`, `headers`, `body`, `secret`, `auth_header`, `engine`, `impersonate` (chrome, safari, firefox).
+- **Parameters**: `url` (*required*), `method`, `headers`, `body`, `secret`, `auth_header`, `engine`, `impersonate` (chrome, safari, firefox), `max_items` (50), `delay` (0), `pagination` (`none`, `odata`, `link`), `max_pages` (10), `items_path`.
+- **URL placeholders**: `{field}` or `{a.b}` in `url` are filled from the input data and URL-encoded (a value such as `a/b?c` cannot add path segments or query parts). Only identifiers count (`{1}` and `{entrada}` are left alone). A missing field is a node error naming it. An object input makes one request and returns the response as usual. A list of objects makes one request per item, in sequence, up to `max_items`, waiting `delay` seconds between them, and returns `[{"item", "status", "data"}]`; a failing item gets an `error` field instead of `data` and the node only fails if every item failed. A URL without placeholders behaves exactly as before.
+- **Pagination**: `odata` follows `@odata.nextLink` in the JSON body (items in `value` by default); `link` follows the `rel="next"` URL of the `Link` header (GitHub style; the body itself must be a list unless `items_path` says otherwise). `items_path` is a dotted path to the list in each page. The output is the concatenated list of items, capped at `max_items` in total and `max_pages` requests. A next URL on another scheme, host or port is never followed (so the secret is never sent elsewhere): pagination stops and returns what was collected (a warning is logged; with per-item calls the item carries a `warning`). Any failing page fails the call. Combined with placeholders, each item is paginated on its own and its `data` is its list of items.
 
 ### `input.web_read`
 - **Label**: Extract Web Page.
@@ -293,6 +296,7 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 ### `output.telegram`, `output.discord`, `output.slack`
 - **Labels**: Messaging and Alerts.
 - **Description**: Immediate notifications to chats, groups or channels with support for Markdown, embeds and alert formatting.
+- **`output.telegram` long messages**: texts over 4000 characters are split into several messages (preferably at blank lines, then newlines, then spaces). In `HTML` mode open tags are closed at the cut and reopened in the next message; in `Markdown` mode code fences are closed and reopened. `max_messages` (default 5) caps the number of messages; if more are needed the last one ends with a truncation note. On a failure the error says how many parts were already sent.
 
 ### `output.ntfy`
 - **Label**: Push Notification (ntfy.sh).

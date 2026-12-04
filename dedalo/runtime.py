@@ -243,6 +243,116 @@ def _has_curl_cffi() -> bool:
         return False
 
 
+_URL_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+_LINK_PART = re.compile(r"<([^>]*)>([^<]*)")
+
+
+def _lookup_path(data: Any, path: str) -> Any:
+    """Resuelve `a.b.0` en dicts/listas; lanza KeyError si no existe."""
+    curr = data
+    for part in path.split("."):
+        if isinstance(curr, dict) and part in curr:
+            curr = curr[part]
+        elif isinstance(curr, (list, tuple)) and part.isdigit() and int(part) < len(curr):
+            curr = curr[int(part)]
+        else:
+            raise KeyError(path)
+    return curr
+
+
+def _fill_url(url: str, data: Any) -> str:
+    """Rellena los `{campo}` de la URL con valores codificados (sin poder inyectar rutas ni query)."""
+
+    def repl(match: re.Match) -> str:
+        return urllib.parse.quote(str(_lookup_path(data, match.group(1))), safe="")
+
+    return _URL_PLACEHOLDER.sub(repl, url)
+
+
+def _url_fields(url: str) -> list[str]:
+    return [f for f in _URL_PLACEHOLDER.findall(url) if f != "entrada"]
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(scheme)
+    except ValueError:
+        port = None
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _header_get(headers: Any, name: str) -> str:
+    try:
+        return str(headers.get(name) or headers.get(name.title()) or "")
+    except Exception:
+        return ""
+
+
+def _link_next(header: str) -> str:
+    """URL con rel="next" de una cabecera Link (RFC 5988)."""
+    for target, params in _LINK_PART.findall(header or ""):
+        m = re.search(r'rel\s*=\s*"?([^";,]*)"?', params, re.I)
+        if m and "next" in m.group(1).lower().split():
+            return target.strip()
+    return ""
+
+
+def _paginate(
+    send: Callable[[str], tuple[NodeResult, Any, int]],
+    url: str,
+    *,
+    mode: str,
+    max_pages: int,
+    max_items: int,
+    items_path: str,
+    delay: float,
+) -> tuple[list[Any], str, str]:
+    """Sigue las páginas siguientes. Devuelve (items, error, aviso)."""
+    items: list[Any] = []
+    warning = ""
+    origin = _origin(url)
+    seen = {url}
+    cur = url
+    pages = 0
+    while cur and pages < max(1, max_pages) and len(items) < max_items:
+        if pages and delay > 0:
+            time.sleep(delay)
+        res, headers, _status = send(cur)
+        if not res.ok:
+            return items, res.error, warning
+        pages += 1
+        body = res.data
+        path = items_path or ("value" if mode == "odata" else "")
+        try:
+            chunk = _lookup_path(body, path) if path else body
+        except KeyError:
+            chunk = None
+        if not isinstance(chunk, list):
+            return items, tr(
+                "Pagination: could not find a list of items in the response (items_path: '{path}').",
+                path=path,
+            ), warning
+        items.extend(chunk)
+        if mode == "odata":
+            nxt = body.get("@odata.nextLink") if isinstance(body, dict) else ""
+        else:
+            nxt = _link_next(_header_get(headers, "link"))
+        if not nxt:
+            break
+        nxt = urllib.parse.urljoin(cur, str(nxt))
+        if _origin(nxt) != origin:
+            warning = tr("Pagination stopped: the next link points to another host ({url}).", url=nxt)
+            logging.getLogger(__name__).warning(warning)
+            break
+        if nxt in seen:
+            break
+        seen.add(nxt)
+        cur = nxt
+    return items[:max_items], "", warning
+
+
 def http_call(
     ctx: Any,
     inputs: list[NodeResult],
@@ -257,8 +367,22 @@ def http_call(
     engine: str = "auto",
     impersonate: str = "chrome",
     user_agent: str = "",
+    max_items: int = 50,
+    delay: float = 0.0,
+    pagination: str = "none",
+    max_pages: int = 10,
+    items_path: str = "",
+    placeholders: bool = True,
 ) -> NodeResult:
-    """Petición HTTP a una API REST o página web con soporte de curl_cffi y suplantación TLS."""
+    """Petición HTTP a una API REST o página web con soporte de curl_cffi y suplantación TLS.
+
+    `{campo}` en la URL se rellena con los datos de entrada (una petición por elemento si la
+    entrada es una lista) y `pagination` ("odata" o "link") sigue las páginas siguientes.
+    `placeholders=False` (llamadas internas: rss, web_read) deja la URL tal cual.
+    """
+    pagination = (pagination or "none").strip().lower()
+    if pagination not in ("none", "odata", "link"):
+        return NodeResult("error", error=tr("Invalid pagination mode: {mode}", mode=pagination))
     req_headers: dict[str, str] = {}
     if headers:
         try:
@@ -305,51 +429,108 @@ def http_call(
         except Exception:
             kwargs["content"] = rendered_body.encode("utf-8")
 
-    if use_curl:
+    def parse(resp: Any) -> NodeResult:
+        if resp.status_code >= 400:
+            return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
+        ctype = resp.headers.get("content-type", "")
+        if "application/json" in ctype:
+            try:
+                return NodeResult("ok", data=resp.json())
+            except Exception:
+                return NodeResult("ok", data=resp.text)
+        return NodeResult("ok", data=resp.text)
+
+    def send(target: str) -> tuple[NodeResult, Any, int]:
+        """Una petición; devuelve (resultado, cabeceras de respuesta, estado HTTP)."""
+        if use_curl:
+            try:
+                from curl_cffi import requests as curl
+                curl_kwargs: dict[str, Any] = {
+                    "headers": req_headers,
+                    "timeout": float(timeout),
+                    "allow_redirects": True,
+                }
+                imp = (impersonate or "").lower()
+                if imp and imp != "none":
+                    curl_kwargs["impersonate"] = imp
+
+                if "json" in kwargs:
+                    curl_kwargs["json"] = kwargs["json"]
+                elif "content" in kwargs:
+                    curl_kwargs["data"] = kwargs["content"]
+
+                resp = curl.request(method.upper(), target, **curl_kwargs)
+                return parse(resp), resp.headers, resp.status_code
+            except Exception as exc:
+                if engine_choice != "auto":
+                    return NodeResult("error", error=f"Fallo HTTP (curl_cffi): {exc}"), {}, 0
         try:
-            from curl_cffi import requests as curl
-            curl_kwargs: dict[str, Any] = {
-                "headers": req_headers,
-                "timeout": float(timeout),
-                "allow_redirects": True,
-            }
-            imp = (impersonate or "").lower()
-            if imp and imp != "none":
-                curl_kwargs["impersonate"] = imp
-
-            if "json" in kwargs:
-                curl_kwargs["json"] = kwargs["json"]
-            elif "content" in kwargs:
-                curl_kwargs["data"] = kwargs["content"]
-
-            resp = curl.request(method.upper(), url, **curl_kwargs)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
-            ctype = resp.headers.get("content-type", "")
-            if "application/json" in ctype:
-                try:
-                    return NodeResult("ok", data=resp.json())
-                except Exception:
-                    return NodeResult("ok", data=resp.text)
-            return NodeResult("ok", data=resp.text)
+            with httpx.Client(timeout=float(timeout), follow_redirects=True) as client:
+                resp = client.request(method.upper(), target, headers=req_headers, **kwargs)
+                return parse(resp), resp.headers, resp.status_code
         except Exception as exc:
-            if engine_choice != "auto":
-                return NodeResult("error", error=f"Fallo HTTP (curl_cffi): {exc}")
+            return NodeResult("error", error=f"Fallo HTTP (httpx): {exc}"), {}, 0
 
-    try:
-        with httpx.Client(timeout=float(timeout), follow_redirects=True) as client:
-            resp = client.request(method.upper(), url, headers=req_headers, **kwargs)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=f"HTTP {resp.status_code}: {resp.text[:150]}")
-            ctype = resp.headers.get("content-type", "")
-            if "application/json" in ctype:
-                try:
-                    return NodeResult("ok", data=resp.json())
-                except Exception:
-                    return NodeResult("ok", data=resp.text)
-            return NodeResult("ok", data=resp.text)
-    except Exception as exc:
-        return NodeResult("error", error=f"Fallo HTTP (httpx): {exc}")
+    max_items = max(1, int(max_items or 1))
+    delay = max(0.0, float(delay or 0))
+
+    def fetch(target: str) -> tuple[NodeResult, int, str]:
+        """Una URL ya resuelta, con o sin paginación. Devuelve (resultado, estado, aviso)."""
+        if pagination == "none":
+            res, _h, status = send(target)
+            return res, status, ""
+        items, err, warn = _paginate(
+            send, target, mode=pagination, max_pages=int(max_pages or 1),
+            max_items=max_items, items_path=(items_path or "").strip(), delay=delay,
+        )
+        if err:
+            return NodeResult("error", error=err), 0, warn
+        return NodeResult("ok", data=items), 200, warn
+
+    fields = _url_fields(url) if placeholders else []
+    if not fields:
+        return fetch(url)[0]
+
+    data = Inputs(inputs).first_data()
+
+    def resolve(item: Any) -> str:
+        if not isinstance(item, dict):
+            raise KeyError(fields[0])
+        return _fill_url(url, item)
+
+    if isinstance(data, dict):
+        try:
+            target = resolve(data)
+        except KeyError as exc:
+            return NodeResult("error", error=tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0]))
+        return fetch(target)[0]
+
+    if not isinstance(data, list):
+        return NodeResult("error", error=tr("The URL has placeholders but the input is not an object or a list of objects."))
+
+    results: list[dict[str, Any]] = []
+    for idx, item in enumerate(data[:max_items]):
+        if idx and delay > 0:
+            time.sleep(delay)
+        entry: dict[str, Any] = {"item": item}
+        try:
+            target = resolve(item)
+        except KeyError as exc:
+            entry["error"] = tr("Missing field '{field}' in the input data for the URL.", field=exc.args[0])
+            results.append(entry)
+            continue
+        res, status, warn = fetch(target)
+        entry["status"] = status
+        if res.ok:
+            entry["data"] = res.data
+        else:
+            entry["error"] = res.error
+        if warn:
+            entry["warning"] = warn
+        results.append(entry)
+    if results and all("error" in r for r in results):
+        return NodeResult("error", error=tr("All requests failed. First error: {error}", error=results[0]["error"]))
+    return NodeResult("ok", data=results)
 
 
 def rss(
@@ -375,6 +556,7 @@ def rss(
         engine=engine,
         impersonate=impersonate,
         user_agent=user_agent,
+        placeholders=False,
     )
     if not fetch_res.ok:
         return NodeResult("error", error=tr('Could not download the feed: {error}', error=fetch_res.error))
@@ -1314,6 +1496,11 @@ def confluence_pages_input(
                     "space": (item.get("space") or {}).get("key"),
                     "url": f"{wiki_base}{((item.get('_links') or {}).get('webui') or '')}",
                     "version": (item.get("version") or {}).get("number"),
+                    "last_modified": (item.get("version") or {}).get("when"),
+                    "last_modified_by": (
+                        ((item.get("version") or {}).get("by") or {}).get("displayName")
+                        or ((item.get("version") or {}).get("by") or {}).get("publicName")
+                    ),
                     "body_storage": body_val,
                     "text_preview": clean_body[:2000],
                 })
@@ -5399,6 +5586,7 @@ def web_read(
         engine=engine,
         impersonate=impersonate,
         user_agent=user_agent,
+        placeholders=False,
     )
     if not res.ok:
         return res
@@ -6589,6 +6777,113 @@ def rest_webhook(
         return NodeResult("error", error=tr('Error sending webhook: {exc}', exc=exc))
 
 
+_TG_LIMIT = 4000  # Telegram allows 4096; keep a safety margin
+_TG_HTML_TAGS = frozenset({
+    "b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "span", "tg-spoiler",
+    "a", "code", "pre", "blockquote", "tg-emoji",
+})
+_TG_HTML_ATOM = re.compile(r"<[^<>]*>|&#?\w+;|\n\n+|\n|[ \t]+|[^\s<&]+|[<&]")
+_TG_TEXT_ATOM = re.compile(r"\n\n+|\n|[ \t]+|\S+")
+_TG_TAG = re.compile(r"<(/?)([a-zA-Z][\w-]*)[^<>]*>")
+
+
+def _split_telegram_text(text: str, parse_mode: str = "HTML", limit: int = _TG_LIMIT) -> list[str]:
+    """Divide `text` en trozos de como máximo `limit` caracteres para sendMessage.
+
+    Corta preferentemente en líneas en blanco, luego saltos de línea, luego espacios y,
+    si no hay más remedio, en seco. En HTML nunca corta dentro de una etiqueta ni de
+    una entidad y cierra/reabre las etiquetas abiertas; en Markdown cierra/reabre las
+    vallas ```.
+    """
+    if len(text) <= limit:
+        return [text]
+    html_mode = parse_mode == "HTML"
+    md_mode = parse_mode == "Markdown"
+    atoms: list[str] = []
+    for a in (_TG_HTML_ATOM if html_mode else _TG_TEXT_ATOM).findall(text):
+        # a "word" longer than the limit can only be cut hard
+        while len(a) > limit // 2 and not a.startswith("<"):
+            atoms.append(a[: limit // 2])
+            a = a[limit // 2:]
+        atoms.append(a)
+
+    chunks: list[str] = []
+    stack: list[tuple[str, str]] = []  # HTML: (tag name, opening tag as written)
+    fence = ""  # Markdown: opening fence line ("```" + lang) while inside a code block
+    i = 0
+    n = len(atoms)
+
+    def closers(st, fn) -> str:
+        if html_mode:
+            return "".join(f"</{name}>" for name, _ in reversed(st))
+        return "\n```" if fn else ""
+
+    def opener(st, fn) -> str:
+        if html_mode:
+            return "".join(o for _, o in st)
+        return f"{fn}\n" if fn else ""
+
+    def advance(st, fn, atom, line_start):
+        if html_mode:
+            m = _TG_TAG.fullmatch(atom)
+            if m and m.group(2).lower() in _TG_HTML_TAGS:
+                name = m.group(2).lower()
+                if m.group(1):
+                    for k in range(len(st) - 1, -1, -1):
+                        if st[k][0] == name:
+                            return st[:k], fn
+                else:
+                    return st + [(name, atom)], fn
+        elif md_mode and line_start and atom.startswith("```"):
+            return st, ("" if fn else atom)
+        return st, fn
+
+    while i < n:
+        prefix = opener(stack, fence)
+        body = [prefix]
+        size = len(prefix)
+        st, fn = stack, fence
+        # cut candidates: (rank, end index, stack, fence, size) - rank 3 blank line, 2 newline, 1 space, 0 hard
+        best: dict[int, tuple[int, list, str, int]] = {}
+        j = i
+        line_start = i == 0 or "\n" in atoms[i - 1]
+        while j < n:
+            atom = atoms[j]
+            nst, nfn = advance(st, fn, atom, line_start)
+            if size + len(atom) + len(closers(nst, nfn)) > limit and j > i:
+                break
+            body.append(atom)
+            size += len(atom)
+            st, fn = nst, nfn
+            j += 1
+            line_start = "\n" in atom
+            if atom.isspace():
+                rank = 3 if atom.count("\n") >= 2 else 2 if "\n" in atom else 1
+                best[rank] = (j, st, fn, size)
+            else:
+                best[0] = (j, st, fn, size)
+        if j >= n:
+            cut_j, cst, cfn = n, st, fn
+        else:
+            cut_j, cst, cfn = j, st, fn
+            floor = limit // 4
+            for rank in (3, 2, 1):
+                if rank in best and best[rank][3] >= floor:
+                    cut_j, cst, cfn = best[rank][0], best[rank][1], best[rank][2]
+                    break
+        piece = "".join(atoms[i:cut_j])
+        # stack at the start of this chunk + atoms up to the cut
+        text_out = prefix + piece.rstrip() if cut_j < n else prefix + piece
+        chunks.append(text_out + closers(cst, cfn))
+        stack, fence = cst, cfn
+        i = cut_j
+        # inside <pre>/<code> or a ``` fence, spaces after the line break are indentation: keep them
+        in_code = bool(fence) or any(name in ("pre", "code") for name, _ in stack)
+        while i < n and atoms[i].isspace() and not (in_code and "\n" not in atoms[i]):
+            i += 1
+    return [c for c in chunks if c.strip()] or [text[:limit]]
+
+
 def telegram(
     ctx: Any,
     inputs: list[NodeResult],
@@ -6597,8 +6892,9 @@ def telegram(
     token_secret: str = "telegram-token",
     parse_mode: str = "HTML",
     silent: bool = False,
+    max_messages: int = 5,
 ) -> NodeResult:
-    """Envía un mensaje a Telegram mediante el bot API."""
+    """Envía un mensaje a Telegram mediante el bot API (dividido en varios si es largo)."""
     inp = Inputs(inputs)
     text = inp.text()
     if not text:
@@ -6610,23 +6906,42 @@ def telegram(
     if not token or not dest_chat:
         return NodeResult("error", error=tr('Telegram bot token or chat_id not configured'))
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload: dict[str, Any] = {
-        "chat_id": dest_chat,
-        "text": text[:4000],
-        "disable_notification": bool(silent),
-    }
-    if parse_mode and parse_mode != "texto":
-        payload["parse_mode"] = parse_mode
+    mode = parse_mode if parse_mode else "texto"
+    parts = _split_telegram_text(text, mode)
+    max_parts = max(1, int(max_messages or 1))
+    if len(parts) > max_parts:
+        marker = "\n… " + tr('(truncated)')
+        last = _split_telegram_text(parts[max_parts - 1], mode, _TG_LIMIT - len(marker))[0]
+        parts = parts[: max_parts - 1] + [last + marker]
 
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    total = len(parts)
+    sent = 0
     try:
         with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, json=payload)
-            if resp.status_code >= 400:
-                return NodeResult("error", error=tr('Telegram API failed: {text}', text=resp.text[:150]))
-            return NodeResult("ok", data=tr('Telegram message sent successfully'))
+            for part in parts:
+                payload: dict[str, Any] = {
+                    "chat_id": dest_chat,
+                    "text": part,
+                    "disable_notification": bool(silent),
+                }
+                if mode != "texto":
+                    payload["parse_mode"] = mode
+                resp = client.post(url, json=payload)
+                if resp.status_code >= 400:
+                    msg = tr('Telegram API failed: {text}', text=resp.text[:150])
+                    if total > 1:
+                        msg += " " + tr('({sent} of {total} parts sent)', sent=sent, total=total)
+                    return NodeResult("error", error=msg)
+                sent += 1
     except Exception as exc:
-        return NodeResult("error", error=tr('Error sending Telegram: {exc}', exc=exc))
+        msg = tr('Error sending Telegram: {exc}', exc=exc)
+        if total > 1:
+            msg += " " + tr('({sent} of {total} parts sent)', sent=sent, total=total)
+        return NodeResult("error", error=msg)
+    if total == 1:
+        return NodeResult("ok", data=tr('Telegram message sent successfully'))
+    return NodeResult("ok", data=tr('Telegram message sent in {parts} parts', parts=total))
 
 
 def alert(
