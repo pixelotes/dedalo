@@ -166,3 +166,18 @@ def test_button_missing_field(posts):
                            chat_id="1", buttons="Undo=undo:{id}")
     assert not res.ok and "Undo" in res.error and "id" in res.error
     assert posts == []
+
+
+def test_button_field_falls_back_to_the_triggering_message(posts):
+    # an agent's text reaches output.telegram: {message_id} comes from the Telegram payload
+    res = runtime.telegram(_ctx(_tg_payload()), [runtime.NodeResult("ok", data="✅ press banca 4x8 80 kg")],
+                           parse_mode="texto", buttons="Deshacer=undo:{message_id}")
+    assert res.ok, res.error
+    mid = _tg_payload()["message_id"]
+    assert posts[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].endswith(f":undo:{mid}")
+
+
+def test_button_field_prefers_the_input_over_the_trigger(posts):
+    runtime.telegram(_ctx(_tg_payload()), [runtime.NodeResult("ok", data={"message_id": 99}), runtime.NodeResult("ok", data="hi")],
+                     parse_mode="texto", buttons="Deshacer=undo:{message_id}")
+    assert posts[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].endswith(":undo:99")

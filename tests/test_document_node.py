@@ -349,3 +349,15 @@ def test_standalone_export_compiles_and_runs(tmp_path):
     )
     assert out.returncode == 0, out.stderr
     assert "exportado" in out.stdout
+
+
+def test_results_carry_their_path_inside_the_documents_folder(files):
+    (files / "compliance" / "a").mkdir(parents=True)
+    (files / "compliance" / "b").mkdir()
+    put(files, "compliance/a/politica.txt", "uno")
+    put(files, "compliance/b/politica.txt", "dos")  # same name in another folder
+    res = run(path="compliance", pattern="**/*")
+    assert res.ok
+    assert sorted(d["path"] for d in res.data) == ["compliance/a/politica.txt", "compliance/b/politica.txt"]
+    assert {d["name"] for d in res.data} == {"politica.txt"}
+    assert run(path="compliance/a/politica.txt").data["path"] == "compliance/a/politica.txt"
