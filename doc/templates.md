@@ -33,6 +33,10 @@ Templates are ready-made flows to start from. Load one from the **Load from a te
 | [`explorador-novedades`](#explorador-novedades) | Daily digest of feeds filtered by your topics | Cron, daily | Telegram |
 | [`companero-entreno`](#companero-entreno) | Gym log over Telegram with undo and progress | Telegram message | Telegram |
 | [`resumen-entreno-semanal`](#resumen-entreno-semanal) | Weekly training summary from that log | Cron, Sundays | Telegram |
+| [`buscador-cve`](#buscador-cve) | New CVEs of your products from NVD, exploited ones first | Cron, daily | Telegram (NVD key optional) |
+| [`buscador-cve-jira`](#buscador-cve-jira) | The same, with one Jira ticket per relevant CVE | Cron, daily | Atlassian token (NVD key optional) |
+| [`avisador-vulnerabilidades`](#avisador-vulnerabilidades) | New vulnerabilities in your Docker images and packages | Cron, daily | Telegram |
+| [`vigia-legislacion`](#vigia-legislacion) | Keeps a Confluence page on the laws of a topic and region | Cron, weekly | Atlassian token |
 
 ---
 
@@ -239,3 +243,70 @@ Templates are ready-made flows to start from. Load one from the **Load from a te
 - **Inputs**: that log.
 - **Secrets**: `telegram-token` and the chat id. There is no triggering chat, so set `DEDALO_TELEGRAM_CHAT_ID` or the node's `chat_id`.
 - **Schedule**: `0 20 * * 0`.
+
+## Security and compliance watchers
+
+These four keep their own memory, so each finding is reported once. In each one a script decides what is new and records what was delivered, so a failed delivery is retried on the next run. The agent only judges and writes; it never decides what is new. When there is nothing new, a `transform.threshold` stops the run before the agent, and no tokens are spent.
+
+### `buscador-cve`
+**CVE Finder (NVD and CISA KEV).** New CVEs of the products you watch, by Telegram.
+- **What it does**: every day it searches NVD for the CVEs published in the last 7 days for each product. It adds the ones that CISA added to its catalogue of exploited vulnerabilities (KEV) in that window and that name a watched product, even if NVD published them long ago. An agent drops false positives (other vendors' products that mention the word, plugins), and the rest go by Telegram: exploited ones first, marked 🔥, then by CVSS.
+- **How**:
+  1. **Watched products** (`transform.template`): one product per line. Any node that returns text with one product per line, or a list of rows with a `producto` column, can replace it: `input.csv_file`, `input.json_file`, a Confluence page.
+  2. **Search window** (`transform.script`) adds the dates. The window is `DIAS = 7`; NVD allows at most 120.
+  3. **NVD search per product** (`input.http_call`): one request per product to the NVD 2.0 API, 6 seconds apart (the limit without a key is 5 requests in 30 seconds).
+  4. **New CVEs** (`transform.script`) joins NVD and the KEV catalogue and drops the CVEs already handled. It sends at most 40 per run (`LIMITE`); the rest wait for the next run. A broad keyword can exceed that every day (`WordPress` returns hundreds of plugin CVEs a month), and a CVE that waits longer than the window is never seen: narrow the keyword, or raise `LIMITE` or `DIAS`.
+  5. **CVE triage agent** (`transform.harness` with `output_schema`) returns the Telegram message and a decision for every CVE: `notificar` or `descartar`, with a reason.
+  6. **Record handled CVEs** stores each CVE with its date, state and reason under `data/state/` (scope `buscador-cve`, key `cves`). A CVE to notify is stored only if Telegram accepted the message; a discarded one is stored anyway. Entries are kept 180 days.
+- **Inputs**:
+  - Your products. NVD needs every word of a keyword in the description, so `Acrobat` finds more than `Adobe Acrobat`. Keep keywords short and specific: `Exchange Server` rather than `Microsoft`.
+  - The NVD API and the CISA KEV JSON feed, both public.
+- **Secrets**:
+  - `telegram-token` and the chat id.
+  - `nvd-api-key` (optional): a free key from nvd.nist.gov, sent in the `apiKey` header. With it you can lower the `delay` of the NVD node to 0.6 seconds.
+- **Schedule**: `0 7 * * *`.
+
+### `buscador-cve-jira`
+**CVE Finder with Jira tickets.**
+- **What it does**: the same search and triage as `buscador-cve`, but each relevant CVE becomes a Jira ticket. The summary is `<CVE> <product>: <impact>`, prefixed with `[EXPLOTADA]` for KEV entries, and the labels are `cve` plus the severity.
+- **How**: the agent returns one issue per CVE and `output.jira_issue` creates them in batch mode. If one ticket fails, the others are still created. The memory stores the ticket key of each CVE (`ticket SEC-123`), and a CVE whose ticket failed is retried on the next run.
+- **Inputs**: as `buscador-cve`.
+- **Secrets**:
+  - `atlassian-token`: an Atlassian API token for the email set in the Jira node.
+  - `nvd-api-key`: optional.
+- **Setup**: in the Jira node set `instance_url`, `email`, `project_key` and `issue_type`. The labels field must be on the project's create screen.
+- **Schedule**: `0 7 * * *`.
+
+### `avisador-vulnerabilidades`
+**Vulnerability Alerts for Images and Components.**
+- **What it does**: every day it scans your Docker images and your list of packages, and sends by Telegram only the vulnerabilities it has not reported before. It groups them by image or package list, with the version that fixes each one and the action to take. It counts how many findings it reported before that are still open, and lists the targets it could not scan.
+- **How**:
+  - **Docker images** (`transform.template`, one image per line) → **Trivy scan** (`transform.script`) runs `trivy image --format json --scanners vuln` for each image, at most 30 images and 10 minutes each.
+  - **Components** (`transform.template`, one per line) → **OSV.dev audit** (`transform.cve_audit`). A line is a purl (`pkg:npm/lodash@4.17.20`, `pkg:maven/...`, `pkg:golang/...`) or `name==version` for Python. The node also takes a CycloneDX or SPDX SBOM, or `requirements.txt` content.
+  - **New findings** (`transform.script`) keeps the severity from `MINIMA = "HIGH"` up and drops what was already reported. It sends at most 60 findings per message. A finding is identified by target, package and vulnerability id.
+  - The memory (scope `avisador-vulnerabilidades`, key `hallazgos`) holds the findings that are still open. A fixed finding drops out, so it is reported again if it comes back. Findings of a target that could not be scanned are kept.
+- **Inputs**:
+  - Your images. They are pulled from their registry; for private ones, log in with `docker login` or the Trivy registry options on the server.
+  - Your component list. Leave either node empty if you do not need it.
+- **Secrets**: `telegram-token` and the chat id.
+- **Requirements**: `trivy` on the server's `PATH`. The first scan downloads its vulnerability database. The Dédalo Docker image does not include Trivy: install it in a derived image.
+- **Schedule**: `0 6 * * *`.
+
+### `vigia-legislacion`
+**Legislation Watcher (Confluence).** A living Confluence page on the laws of a topic and region.
+- **What it does**: every week it searches the web for new laws, regulations, guidance and deadlines on a topic and region, for example `AI Act Unión Europea` or `seguridad de la información España`. An agent compares them with the Confluence page it keeps and rewrites the page when something changed. The page has three sections:
+  - **Estado actual**: each rule, with its status, key dates and official link.
+  - **Próximos hitos**: dates still to come.
+  - **Historial**: a dated entry per change, with its sources.
+- **How**:
+  1. **Topic and region** (`transform.template`) feeds three `input.web_search` nodes: new laws, legislative news, and entry into force and deadlines.
+  2. **Merge results** (`transform.script`) removes duplicate URLs. It runs if at least one search worked.
+  3. **Current page** (`input.confluence_pages`, by exact title through CQL) is the memory of earlier runs.
+  4. The agent prefers official sources (EUR-Lex, europa.eu, BOE, government and regulator sites), marks what only the press reports, and must not invent dates or links. With nothing new it answers `NO_CHANGES`, and the page is not touched.
+  5. **Update the page** (`output.confluence_page`) creates the page on the first run and updates it afterwards. Each paragraph of the agent's text becomes a paragraph on the page.
+  6. If the Confluence read fails, the run stops before the agent, so the page is never overwritten without its history.
+- **Inputs**: the topic and region, web search results and the current page.
+- **Secrets**: `atlassian-token`, an Atlassian API token for the email in both Confluence nodes. DuckDuckGo needs no key. For fresher results switch the three searches to Tavily or Exa and create their secret.
+- **Setup**: in both Confluence nodes set `instance_url` and `email`. Set the space key and title in the publishing node, and the same space and title in the CQL of **Current page**.
+- **Schedule**: `0 8 * * 1`.
+
