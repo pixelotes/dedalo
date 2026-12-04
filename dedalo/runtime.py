@@ -8621,7 +8621,7 @@ def email_smtp(
     msg = MIMEMultipart()
     msg["From"] = sender
     msg["To"] = to_addr.strip()
-    msg["Subject"] = subject
+    msg["Subject"] = subject.replace("{fecha}", time.strftime("%Y-%m-%d"))
     subtype = "html" if is_html else "plain"
     msg.attach(MIMEText(body, subtype, "utf-8"))
 

@@ -2115,7 +2115,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
         help={
             "to_addr": 'Recipient address.',
             "secret": 'Secret containing the password or App Password.',
-            "subject": 'Email subject.',
+            "subject": 'Email subject. {fecha} becomes the date (YYYY-MM-DD).',
         },
     ),
     "output.ntfy": NodeSpec(

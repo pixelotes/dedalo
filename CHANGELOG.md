@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `generador-newsletter` template: feeds filtered by topic and cleaned of HTML without an LLM, then one LLM call writes the newsletter with a fixed structure in the chosen language, and the draft is emailed. Documented in `doc/templates.md`.
+- `output.email_smtp` replaces `{fecha}` in the subject with the date.
 - Four watcher templates, documented in `doc/templates.md`: `buscador-cve` (new CVEs of your products from NVD and CISA KEV, by Telegram), `buscador-cve-jira` (the same, one Jira ticket per CVE), `avisador-vulnerabilidades` (new vulnerabilities in Docker images with Trivy and in packages with OSV.dev) and `vigia-legislacion` (a Confluence page on the laws of a topic and region). Each keeps a memory of what it reported and retries what it could not deliver.
 - `transform.cve_audit` reads purl lines (`pkg:npm/lodash@4.17.20`) in a plain text component list.
 - Knowledge store nodes: `output.semantic` stores items, `input.semantic` searches them and `tool.semantic` gives an agent `search_memory`, and with `allow_write` `remember` and `forget`.

@@ -378,6 +378,7 @@ The same flow handles the button: a `transform.router` (`field: callback`, `cond
 ### `output.email_smtp`
 - **Label**: Send Mail (SMTP).
 - **Description**: Sends emails with STARTTLS or direct SSL authentication, HTML or plain-text body, and attachments.
+- **Subject**: `{fecha}` in `subject` becomes the date (`YYYY-MM-DD`).
 
 ### `output.file`
 - **Label**: Save to File.

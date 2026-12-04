@@ -37,6 +37,7 @@ Templates are ready-made flows to start from. Load one from the **Load from a te
 | [`buscador-cve-jira`](#buscador-cve-jira) | The same, with one Jira ticket per relevant CVE | Cron, daily | Atlassian token (NVD key optional) |
 | [`avisador-vulnerabilidades`](#avisador-vulnerabilidades) | New vulnerabilities in your Docker images and packages | Cron, daily | Telegram |
 | [`vigia-legislacion`](#vigia-legislacion) | Keeps a Confluence page on the laws of a topic and region | Cron, weekly | Atlassian token |
+| [`generador-newsletter`](#generador-newsletter) | Weekly newsletter draft from your feeds, by email | Cron, weekly | SMTP password, LLM |
 
 ---
 
@@ -309,4 +310,34 @@ These four keep their own memory, so each finding is reported once. In each one 
 - **Secrets**: `atlassian-token`, an Atlassian API token for the email in both Confluence nodes. DuckDuckGo needs no key. For fresher results switch the three searches to Tavily or Exa and create their secret.
 - **Setup**: in both Confluence nodes set `instance_url` and `email`. Set the space key and title in the publishing node, and the same space and title in the CQL of **Current page**.
 - **Schedule**: `0 8 * * 1`.
+
+## Content
+
+### `generador-newsletter`
+**Newsletter Generator.** A weekly newsletter draft in your inbox.
+- **What it does**: every week it reads several feeds and keeps the items of the period that mention your topics. An LLM writes a newsletter in the language you choose with a fixed structure, and the draft is emailed to you for review. The structure is:
+  - a title with the name and date, and a short introduction;
+  - **Lo más importante**: the three main stories, each with a headline, a paragraph and its source;
+  - **En breve**: up to eight more, one line each, with links;
+  - **Para tener en cuenta**: one or two practical recommendations.
+
+  The headings are translated into the newsletter's language.
+- **How**:
+  1. **Newsletter settings** (`transform.template`) holds `Nombre`, `Idioma`, `Temas` (comma-separated), `Público` and `Días`, one per line. The filter and the writer both read it, so this is the only node to edit for a new newsletter.
+  2. Three `input.rss` nodes. Add or remove feeds freely: the filter reads every connected feed.
+  3. **Clean and filter** (`transform.script`), without an LLM:
+     - strips the HTML and the "The post … appeared first on …" footers;
+     - drops items older than `Días` and items repeated by link or title;
+     - keeps the items that mention a topic as a whole word, so `AI` does not match `said`;
+     - ranks them, a topic in the title counting more than one in the text;
+     - passes at most 25 items (`MAXIMO`) of up to 700 characters each (`CARACTERES`).
+
+     With no item left, the run stops there.
+  4. **Newsletter writer** (`transform.agent`) makes one LLM call with the structure in its prompt. It must use only facts from the items, keep each item's link, and merge items about the same event.
+  5. **Email the draft** (`output.email_smtp`) sends the Markdown text with the subject `Borrador de newsletter <date>`.
+- **Inputs**: your feeds and settings.
+  - Topics are matched against the feed text, so write them in the language of the feeds; the newsletter language is independent.
+  - Feeds only carry a summary of each article, and the newsletter is written from those summaries.
+- **Secrets**: `smtp-password`, the password or app password of the SMTP user. Set the server, port, user and addresses in the email node. The LLM is the default endpoint, or the profile you pick in the writer's `llm` parameter.
+- **Schedule**: `0 8 * * 5`.
 
