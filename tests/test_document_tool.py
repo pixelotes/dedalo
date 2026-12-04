@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from dedalo import compiler, runtime
-from tests.test_documents import docx, p
+from test_documents import docx, p
 
 CTX = types.SimpleNamespace(flow_name="flow_doctool")
 
