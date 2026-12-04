@@ -79,7 +79,7 @@ def _graph_facts(graph_file: Path) -> dict[str, Any]:
         nodes = json.loads(graph_file.read_text(encoding="utf-8")).get("nodes") or []
     except Exception:
         nodes = []
-    facts: dict[str, Any] = {"mcp": False, "tool_name": "", "webhook": False, "agent": False, "calls": []}
+    facts: dict[str, Any] = {"mcp": False, "tool_name": "", "webhook": False, "agent": False, "calls": [], "telegram": []}
     calls: list[str] = []
     for n in nodes:
         if not isinstance(n, dict):
@@ -92,6 +92,8 @@ def _graph_facts(graph_file: Path) -> dict[str, Any]:
             facts["webhook"] = True
         elif ntype in compiler.AGENT_LOOP_NODES:
             facts["agent"] = True
+        elif ntype == TELEGRAM_TRIGGER_NODE:
+            facts["telegram"].append({"node_id": str(n.get("id") or ""), "config": dict(cfg)})
         if ntype == "input.subflows":
             calls += [slug(f) for f in re.split(r"[,\n;]+", str(cfg.get("flows") or "")) if f.strip()]
         elif ntype == "tool.flow" and str(cfg.get("flow") or "").strip():
@@ -102,7 +104,7 @@ def _graph_facts(graph_file: Path) -> dict[str, Any]:
 
 def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
     """Grupo del listado, según cómo arranca el flujo. Un flujo llamado por otros que además tiene
-    cron sigue siendo automático; `input.webhook` solo cuenta si nadie lo llama, porque los sub-flujos
+    cron sigue siendo automático; `input.webhook` e `input.telegram` solo cuentan si nadie lo llama, porque los sub-flujos
     lo usan para leer el payload."""
     if facts["mcp"]:
         return "tool"
@@ -110,7 +112,7 @@ def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
         return "auto"
     if entry["used_by"]:
         return "piece"
-    return "auto" if facts["webhook"] else "manual"
+    return "auto" if facts["webhook"] or facts.get("telegram") else "manual"
 
 
 def list_flows() -> list[dict[str, Any]]:
@@ -179,6 +181,42 @@ def list_flows() -> list[dict[str, Any]]:
         entry["group"] = _flow_group(entry, facts)
         entry["export_py"] = "subflows" if facts["calls"] else "ok"
     return flows
+
+
+TELEGRAM_TRIGGER_NODE = "input.telegram"
+TELEGRAM_TRIGGER_DEFAULTS: dict[str, Any] = {
+    "token_secret": "telegram-token",
+    "chats": "",
+    "commands": "",
+    "description": "",
+    "documents": "off",
+    "max_chars": 20000,
+    "reply_on_error": True,
+}
+
+
+def telegram_triggers() -> list[dict[str, Any]]:
+    """Los nodos `input.telegram` de los flujos activos, para el hub de Telegram.
+
+    Una entrada por nodo, ordenadas por id de flujo: `{flow_id, name, description, node_id, config}`,
+    con `config` completada con TELEGRAM_TRIGGER_DEFAULTS. Usa la caché del listado (un stat por fichero).
+    """
+    out: list[dict[str, Any]] = []
+    for entry in list_flows():
+        if not entry.get("enabled"):
+            continue
+        cached = _LIST_CACHE.get(entry["id"])
+        for node in (cached[2].get("telegram") if cached else None) or []:
+            cfg = dict(TELEGRAM_TRIGGER_DEFAULTS)
+            cfg.update({k: v for k, v in node["config"].items() if v is not None})
+            out.append({
+                "flow_id": entry["id"],
+                "name": entry.get("name") or entry["id"],
+                "description": entry.get("description", ""),
+                "node_id": node["node_id"],
+                "config": cfg,
+            })
+    return out
 
 
 def load_flow(flow_id: str) -> dict[str, Any] | None:

@@ -879,6 +879,14 @@ async def webhook_endpoint(flow_id: str, request: Request) -> dict[str, Any]:
     return await asyncio.to_thread(_run_webhook_sync, flow_id, flow_data.get("graph") or {}, ctx)
 
 
+@app.get("/api/telegram/status")
+def telegram_status_endpoint() -> list[dict[str, Any]]:
+    """Bots de Telegram que escucha el planificador: id (hash, nunca el token), flujos, estado y error."""
+    from dedalo import telegram_hub
+
+    return telegram_hub.status()
+
+
 # ---------------------------------------------------------------------------
 # API: Historial de Ejecuciones
 # ---------------------------------------------------------------------------

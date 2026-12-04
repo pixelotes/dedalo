@@ -35,6 +35,7 @@ The catalog includes more than 70 modular nodes (74 in total). Among the most co
 - `input.document`: Turns documents (PDF, DOCX, XLSX, PPTX, ODF, HTML, text) into text, from the documents folder (`DEDALO_FILES_DIR`, by default `data/files`) or from a URL such as a SharePoint file through Microsoft Graph. Streaming and bounded memory; PDFs need `pdftotext` or `pypdf` (see below).
 - `input.web_search`: Internet search through DuckDuckGo (no API key), Tavily or Exa.
 - `input.mcp`: Makes the flow a tool with typed arguments, served to external agents by the built-in MCP server (`/mcp`) and to the harness through `tool.flow`; `output.return` marks its result (see [Flows as MCP tools](doc/mcp_server.md)).
+- `input.telegram`: Starts the flow when a Telegram message or command arrives (`/gym 4x8 80`), from chats on an allow list. Dédalo long-polls the bot (no public URL needed), answers `/help` with the list of commands, and `output.telegram` replies to the same chat with optional buttons that come back to the flow.
 - `input.webhook`: Exposes the flow as an HTTP endpoint to receive external events (no built-in authentication: see [Security](#security)).
 - `input.mqtt`: Receives messages from local MQTT brokers (Mosquitto, Home Assistant), implemented on native sockets.
 - `input.weather`: Real-time weather queries to Open-Meteo with automatic geocoding.

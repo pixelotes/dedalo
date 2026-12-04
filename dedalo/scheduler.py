@@ -7,6 +7,7 @@ Permite ejecutar periódicamente los flujos activos que tengan una expresión cr
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -41,8 +42,11 @@ def get_next_run(schedule_expr: str) -> str | None:
     return cron.get_next_run(schedule_expr)
 
 
-def run_flow_sync(flow_id: str, trigger_type: str = "schedule") -> dict[str, Any]:
-    """Ejecuta el script .py compilado de un flujo de forma síncrona y almacena el resultado en el historial."""
+def run_flow_sync(flow_id: str, trigger_type: str = "schedule", *, payload: Any = None) -> dict[str, Any]:
+    """Ejecuta el script .py compilado de un flujo de forma síncrona y almacena el resultado en el historial.
+
+    `payload` llega al flujo como `ctx.payload` (p. ej. el mensaje de Telegram que lo disparó).
+    """
     code_file = store.FLOWS_DIR / f"{flow_id}.py"
     if not code_file.is_file():
         raise FileNotFoundError(tr('The compiled script for "{flow_id}" does not exist', flow_id=flow_id))
@@ -57,7 +61,7 @@ def run_flow_sync(flow_id: str, trigger_type: str = "schedule") -> dict[str, Any
     )
 
     source = code_file.read_text(encoding="utf-8")
-    ctx = FlowContext(flow_name=flow_id, run_id=run_id)
+    ctx = FlowContext(flow_name=flow_id, run_id=run_id, payload=payload)
 
     # Espacio de nombres aislado para la ejecución
     ns: dict[str, Any] = {}
@@ -200,6 +204,15 @@ class Scheduler:
         self._task: asyncio.Task | None = None
         self._runs: set[asyncio.Task] = set()
         self._last_purge: float = 0.0
+        self.telegram: Any = None  # telegram_hub.TelegramHub, created on the first tick
+
+    def _telegram_hub(self) -> Any:
+        if self.telegram is None:
+            from dedalo import telegram_hub  # late: the hub imports this module
+
+            self.telegram = telegram_hub.TelegramHub(sem=self._sem, run_history=RUN_HISTORY)
+            telegram_hub.set_active(self.telegram)
+        return self.telegram
 
     async def start(self) -> None:
         self._running = True
@@ -219,6 +232,12 @@ class Scheduler:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self.telegram is not None:
+            from dedalo import telegram_hub
+
+            await self.telegram.stop()
+            telegram_hub.set_active(None)
+            self.telegram = None
         for t in list(self._runs):
             t.cancel()
         if self._runs:
@@ -241,6 +260,12 @@ class Scheduler:
 
     async def _loop(self) -> None:
         while self._running:
+            # Bots de Telegram de los flujos que empiezan con input.telegram (arranca, actualiza o para)
+            try:
+                await self._telegram_hub().reconcile()
+            except Exception:
+                logging.getLogger(__name__).exception("Telegram hub reconcile failed")
+
             # Purga automática de ejecuciones de más de 30 días cada 24 horas (86400 segundos)
             if time.time() - self._last_purge >= self.purge_interval:
                 try:
