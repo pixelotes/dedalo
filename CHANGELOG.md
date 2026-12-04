@@ -36,6 +36,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `output.telegram` replies to the chat that triggered the flow when `chat_id` is empty. It can quote the message (`reply_to`) and add `buttons` (`Deshacer=undo:{id}`): a press runs the same flow again with `callback.data`.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
+- Eight agent templates, documented in `doc/templates.md` with what each one does, its inputs and the secrets it needs:
+  - `jefe-de-gabinete`: morning brief from mail and calendar.
+  - `analista-it`: Microsoft Graph security alerts and Defender recommendations.
+  - `companero-compliance`: weekly review of ISO 27001, ISO 9001 and TISAX documents.
+  - `gestor-editorial`: editorial plan for a blog.
+  - `vigia-repositorios`: GitHub issues, PRs, Dependabot alerts and releases.
+  - `explorador-novedades`: daily feed digest by topic.
+  - `companero-entreno` and `resumen-entreno-semanal`: a gym log over Telegram with an undo button, and its weekly summary.
+- `output.telegram` button placeholders fall back to the Telegram message that started the flow, so `Deshacer=undo:{message_id}` works after an agent.
+- `input.document` returns each file's `path` inside the documents folder.
+
 ### Changed
 
 - Human approvals on Telegram go through the bot reader when Dédalo is already polling that bot, so the two never take each other's updates.
@@ -44,6 +55,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `input.rss` with `only_new` keeps the seen items of each feed apart, so several feeds in one flow no longer overwrite each other. The old per-flow file is read once, so nothing is reported again.
+- Four templates (`resumen-correos-diario`, `auditoria-commits-git`, `auto-reparar-scraper`, `triaje-errores-coder`) passed `output.telegram` a parameter it does not take, which failed the run at the Telegram step. They now use the default `telegram-token` secret and `DEDALO_TELEGRAM_CHAT_ID`.
 - The agent harness honours a `Retry-After` header given as an HTTP date, not only as seconds.
 - Exported standalone scripts import `threading`, which flows using `input.imap` with `only_new` needed.
 

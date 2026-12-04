@@ -45,7 +45,11 @@ Welcome to the technical documentation and architecture guide for **Dédalo**, t
    - Result format (`ok`, `error`, `skipped`, `timeout`), silent sub-flows (`skip_outputs`), payload, state and history.
    - A complete morning-report example (calendar, weather, mail, news), limits and troubleshooting.
 
-7. **[Dependencies and Performance](dependencies_and_performance.md)**
+7. **[Templates](templates.md)**
+   - Every starter template: what it does, how it is built, which inputs it reads and which secrets it needs.
+   - Seven agent templates: chief of staff, IT operations analyst, compliance companion, editorial manager, repository watcher, research scout and training companion (with its weekly summary).
+
+8. **[Dependencies and Performance](dependencies_and_performance.md)**
    - Detailed analysis of the technology stack (FastAPI/Starlette, uvicorn, httpx, optional curl_cffi).
    - Why Node.js, React, Webpack and unnecessary dependencies are not used.
    - Benchmarks and real measurements of memory and CPU usage.

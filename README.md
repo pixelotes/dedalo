@@ -229,6 +229,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - [Project status](doc/PROJECT_STATUS.md)
 - [Philosophy and architecture](doc/philosophy_and_architecture.md)
 - [Node catalog](doc/node_catalog.md)
+- [Templates](doc/templates.md): What each starter template does, how, which inputs it reads and which secrets it needs
 - [Sub-flows](doc/subflows.md): Flows that call other flows in parallel, with a morning-report example
 - [Agents and LLMs](doc/agents_and_llms.md)
 - [Standalone export](doc/standalone_export.md)
