@@ -55,6 +55,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `opentelemetry-api` is capped below 1.46, which changed `get_logger` and made FastAPI 0.165.1 fail every request with a `TypeError`.
 - `input.rss` with `only_new` keeps the seen items of each feed apart, so several feeds in one flow no longer overwrite each other. The old per-flow file is read once, so nothing is reported again.
 - Four templates (`resumen-correos-diario`, `auditoria-commits-git`, `auto-reparar-scraper`, `triaje-errores-coder`) passed `output.telegram` a parameter it does not take, which failed the run at the Telegram step. They now use the default `telegram-token` secret and `DEDALO_TELEGRAM_CHAT_ID`.
 - The agent harness honours a `Retry-After` header given as an HTTP date, not only as seconds.
