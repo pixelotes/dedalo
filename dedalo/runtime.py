@@ -12,6 +12,7 @@ import ctypes
 import datetime
 import email
 import email.header
+import email.utils
 import gc
 import gzip
 import hashlib
@@ -354,6 +355,61 @@ def _paginate(
     return items[:max_items], "", warning
 
 
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+
+
+def _redact_url(url: str) -> str:
+    """URL sin query ni fragmento ni credenciales (la query puede llevar tokens)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return f"{parts.scheme}://{host}{parts.path}"
+    except ValueError:
+        return "<url>"
+
+
+def _parse_retry_after(value: Any) -> float | None:
+    """Segundos de una cabecera Retry-After (número o fecha HTTP); None si no es válida."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+
+
+def _retry_wait(attempt: int, retry_after: Any = None) -> float:
+    """Espera antes de reintentar: 1, 2, 4... s con jitter, o Retry-After si es mayor (tope 60 s)."""
+    wait = min(30.0, 2.0 ** attempt) * random.uniform(0.6, 1.0)
+    asked = _parse_retry_after(retry_after)
+    if asked is not None:
+        wait = min(60.0, max(wait, asked))
+    return wait
+
+
+def _should_retry(method: str, status: int) -> bool:
+    """429 y 503 siempre (el servidor no procesó la petición); el resto solo si el método es idempotente.
+
+    `status` 0 es un fallo sin respuesta (timeout, conexión caída). Un POST nunca se repite
+    en esos casos porque pudo haberse procesado.
+    """
+    if status in (429, 503):
+        return True
+    if method.upper() not in IDEMPOTENT_METHODS:
+        return False
+    return status == 0 or status in RETRY_STATUSES
+
+
 def http_call(
     ctx: Any,
     inputs: list[NodeResult],
@@ -374,13 +430,18 @@ def http_call(
     max_pages: int = 10,
     items_path: str = "",
     placeholders: bool = True,
+    retries: int = 2,
 ) -> NodeResult:
     """Petición HTTP a una API REST o página web con soporte de curl_cffi y suplantación TLS.
 
     `{campo}` en la URL se rellena con los datos de entrada (una petición por elemento si la
     entrada es una lista) y `pagination` ("odata" o "link") sigue las páginas siguientes.
     `placeholders=False` (llamadas internas: rss, web_read) deja la URL tal cual.
+    `retries` reintenta 429/503 con cualquier método y el resto de errores transitorios solo con
+    métodos idempotentes (ver `_should_retry`); cada petición tiene un presupuesto de
+    `timeout * (retries + 1)` segundos.
     """
+    retries = max(0, int(retries or 0))
     pagination = (pagination or "none").strip().lower()
     if pagination not in ("none", "odata", "link"):
         return NodeResult("error", error=tr("Invalid pagination mode: {mode}", mode=pagination))
@@ -441,8 +502,8 @@ def http_call(
                 return NodeResult("ok", data=resp.text)
         return NodeResult("ok", data=resp.text)
 
-    def send(target: str) -> tuple[NodeResult, Any, int]:
-        """Una petición; devuelve (resultado, cabeceras de respuesta, estado HTTP)."""
+    def attempt(target: str) -> tuple[NodeResult, Any, int]:
+        """Un intento; devuelve (resultado, cabeceras de respuesta, estado HTTP; 0 si no hubo respuesta)."""
         if use_curl:
             try:
                 from curl_cffi import requests as curl
@@ -471,6 +532,24 @@ def http_call(
                 return parse(resp), resp.headers, resp.status_code
         except Exception as exc:
             return NodeResult("error", error=f"Fallo HTTP (httpx): {exc}"), {}, 0
+
+    def send(target: str) -> tuple[NodeResult, Any, int]:
+        """Una petición con reintentos; devuelve (resultado, cabeceras, estado HTTP)."""
+        deadline = time.monotonic() + float(timeout) * (retries + 1)
+        for n in range(retries + 1):
+            out = attempt(target)
+            res, hdrs, status = out
+            if res.ok or n == retries or not _should_retry(method, status):
+                return out
+            wait = _retry_wait(n, _header_get(hdrs, "retry-after") if status else None)
+            if time.monotonic() + wait >= deadline:
+                return out
+            logging.getLogger(__name__).info(
+                "http_call: %s %s -> %s, retry %d/%d in %.1f s",
+                method.upper(), _redact_url(target), status or "no response", n + 1, retries, wait,
+            )
+            time.sleep(wait)
+        return out  # pragma: no cover
 
     max_items = max(1, int(max_items or 1))
     delay = max(0.0, float(delay or 0))
@@ -558,6 +637,7 @@ def rss(
         impersonate=impersonate,
         user_agent=user_agent,
         placeholders=False,
+        retries=0,
     )
     if not fetch_res.ok:
         return NodeResult("error", error=tr('Could not download the feed: {error}', error=fetch_res.error))
@@ -4525,12 +4605,7 @@ def _post_with_retry(
             resp = None
         if resp is not None and (resp.status_code not in RETRY_STATUSES or last):
             return resp
-        wait = min(30.0, 2.0 ** attempt) * random.uniform(0.6, 1.0)
-        if resp is not None:
-            try:
-                wait = min(60.0, max(wait, float(resp.headers.get("retry-after", "") or 0)))
-            except ValueError:
-                pass
+        wait = _retry_wait(attempt, resp.headers.get("retry-after") if resp is not None else None)
         if deadline is not None and time.monotonic() + wait >= deadline:
             if resp is not None:
                 return resp
@@ -6798,6 +6873,7 @@ def web_read(
         impersonate=impersonate,
         user_agent=user_agent,
         placeholders=False,
+        retries=0,
     )
     if not res.ok:
         return res

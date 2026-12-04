@@ -80,16 +80,53 @@ curl -X POST localhost:8080/api/secrets -H 'Content-Type: application/json' \
 |---|---|
 | `op://Vault/Item/field` | the `op` CLI in `PATH` and `OP_SERVICE_ACCOUNT_TOKEN` in the Dédalo environment (`DEDALO_OP_BIN`, `DEDALO_OP_TIMEOUT` to tune) |
 | `vault://mount/path#field` | `VAULT_ADDR` + `VAULT_TOKEN` (or `VAULT_TOKEN_FILE`; `BAO_*` for OpenBao; optional `VAULT_NAMESPACE`, `VAULT_CACERT`); KV v2 |
+| `entra://tenant/client_id?scope=...&secret=name` | see [Microsoft Entra ID and OAuth2 tokens](#microsoft-entra-id-and-oauth2-tokens) |
+| `oauth2://host/path?client_id=...&secret=name` | same section |
 | `env://VAR` | the variable set in the Dédalo process |
 | `file:///run/secrets/name` | an absolute, readable path (Docker/systemd secrets) |
 
 - Flows and nodes keep using the secret **by name**; nothing changes for them.
 - Resolved values are cached in memory for `DEDALO_SECRETS_CACHE_TTL` seconds (default 300; `0` disables). Failures are cached for 5 s so a down store is not hammered, and concurrent callers share one remote read.
-- `GET /api/secrets/info` lists `{name, kind}` (`local`, `env`, `op`, `vault`, `file`) and `POST /api/secrets/test?name=` checks that a secret resolves; neither returns values.
+- `GET /api/secrets/info` lists `{name, kind}` (`local`, `env`, `op`, `vault`, `file`, `entra`, `oauth2`) and `POST /api/secrets/test?name=` checks that a secret resolves; neither returns values.
 - `OP_*`, `VAULT_*`, `BAO_*` and `BWS_*` are removed from the environment of `input.command`, `output.command` and the coder `bash` tool. If a shell command really needs one (for example `VAULT_ADDR`), list it in `DEDALO_ENV_ALLOW`.
 - Errors never include secret material and fail closed: if the store is unreachable after the cache expires, the node reports a clear error.
 
 Not covered yet: 1Password Connect and the SDK, Bitwarden Secrets Manager, cloud providers, Vault AppRole login (use Vault Agent or a token file), and showing the secret origin in the UI.
+
+## Microsoft Entra ID and OAuth2 tokens
+
+`entra://` and `oauth2://` references resolve to a fresh **bearer token** (client-credentials grant), so any node with a `secret` field (`input.http_call`, `tool.http`, `input.document`...) works unchanged: it receives the access token and adds `Bearer ` itself.
+
+| Reference | Meaning |
+|---|---|
+| `entra://<tenant>/<client_id>?secret=<name>[&scope=<scope>][&authority=<host>]` | POST to `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`. `tenant` is a GUID or domain; default scope `https://graph.microsoft.com/.default`; `authority` overrides the host for national clouds (e.g. `login.microsoftonline.us`). |
+| `oauth2://<host>/<path>?client_id=<id>&secret=<name>[&scope=...][&audience=...]` | POST to `https://<host>/<path>` (Auth0-style `audience` supported). |
+
+- `secret=` is the name of **another Dédalo secret** holding the client secret (a plain value or an `env://`, `file://`, `op://`, `vault://` reference; never another `entra://`/`oauth2://`).
+- Only https is used. Query values may be URL-encoded or written as-is.
+- Tokens are cached in memory until `expires_in` minus 300 s (at least 60 s; 3000 s if the server gives no `expires_in`). This cache is **always on**, even with `DEDALO_SECRETS_CACHE_TTL=0`, otherwise every request would hit the token endpoint. Concurrent runs share one token request. Failures are cached for 5 s (when the cache is enabled).
+- Errors show the HTTP status and the `error` / first line of `error_description` (for example `AADSTS7000215`, invalid client secret), never the client secret or the token. `DEDALO_OAUTH_TIMEOUT` (default 15 s) sets the request timeout.
+- Standalone exports (`compile_standalone`) only read `DEDALO_SECRET_<NAME>` environment variables and cannot resolve any reference (`op://`, `vault://`, `entra://`...): put the token in that variable yourself.
+
+### Step by step (Microsoft Graph, Defender, Log Analytics)
+
+1. In Entra ID, **App registrations > New registration** (single tenant). Note the *Directory (tenant) ID* and *Application (client) ID*.
+2. **API permissions > Add a permission > Application permissions** (not delegated), then **Grant admin consent**. Least privilege: pick only what the flow reads. Examples:
+   - Microsoft Graph: `SecurityIncident.Read.All`, `SecurityAlert.Read.All`, `Sites.Selected` (then grant the app access to the specific site).
+   - Defender for Endpoint (`WindowsDefenderATP`): `Vulnerability.Read.All`, `Machine.Read.All`; scope `https://api.securitycenter.microsoft.com/.default`.
+   - Log Analytics: no API permission; assign the role **Log Analytics Reader** to the app on the workspace; scope `https://api.loganalytics.io/.default`.
+3. **Certificates & secrets > New client secret**. Store it in Dédalo as a normal secret, e.g. `entra-app-secret`.
+4. Create one reference secret per scope:
+
+   | Secret name | Value |
+   |---|---|
+   | `graph-token` | `entra://<tenant>/<client_id>?secret=entra-app-secret` |
+   | `defender-token` | `entra://<tenant>/<client_id>?secret=entra-app-secret&scope=https://api.securitycenter.microsoft.com/.default` |
+   | `loganalytics-token` | `entra://<tenant>/<client_id>?secret=entra-app-secret&scope=https://api.loganalytics.io/.default` |
+
+5. In `input.http_call` set `secret: graph-token`, for example `url: https://graph.microsoft.com/v1.0/security/incidents` with pagination `odata`. Check it with `POST /api/secrets/test?name=graph-token`.
+
+Notes: client secrets expire (at most 24 months): rotate the stored secret before then. Certificate authentication is not supported yet. Delegated permissions (Microsoft To Do and other per-user data) need a user sign-in and are not supported.
 
 ## 3. Recommendation
 

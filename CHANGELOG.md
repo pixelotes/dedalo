@@ -15,6 +15,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - PDFs use `pdftotext` (sandboxed when `DEDALO_SANDBOX` is on), then `pypdf` (`pip install 'dedalo[pdf]'`), and otherwise fail with an install hint.
 - `input.imap` with `attachments: text` returns the text of each attachment, filtered by type and size. Oversized attachments are skipped without decoding them.
 - `tool.mail` has a read action, `attachment` (`mail_attachment`), so an agent can read the text of one attachment. It is not in the default actions.
+- Secrets can be OAuth2 client-credentials references: `entra://tenant/client_id?scope=...&secret=name` for Microsoft Entra ID, or `oauth2://host/path?client_id=...&secret=name` for other servers. The token is cached in memory until five minutes before it expires, and every node that takes a secret uses it as a bearer token. The setup for Microsoft Graph, Defender and Log Analytics is in `doc/external_secrets_evaluation.md`.
+- `input.http_call` retries rate limits and transient errors (`retries`, 2 by default).
+  - It waits 1, 2, 4… seconds, or what `Retry-After` asks for, up to 60 s.
+  - 429 and 503 are retried with any method. Other server errors, timeouts and dropped connections are retried only for idempotent methods, so a POST is never repeated after it may have been processed.
 - `tool.document` gives an agent the tools `read_document` (a URL on `allowed_hosts`, with `*.` for subdomains, or a file in the documents folder) and `list_documents`. Both are read-only and use the same extractor as `input.document`; the secret goes only to the original host.
 - `input.confluence_pages` returns `last_modified` and `last_modified_by` for each page. Its help shows how to filter by age with CQL.
 
@@ -25,6 +29,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The agent harness honours a `Retry-After` header given as an HTTP date, not only as seconds.
 - Exported standalone scripts import `threading`, which flows using `input.imap` with `only_new` needed.
 
 ## [0.1.1] - 2026-11-29
