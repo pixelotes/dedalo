@@ -6,6 +6,7 @@ import json
 from dedalo import runtime
 from pathlib import Path
 import re
+import types
 
 
 def test_threshold():
@@ -2274,3 +2275,35 @@ def test_http_retry_log_hides_query_and_auth(monkeypatch, caplog):
         runtime.http_call(None, [], url="https://api.example.com/x?token=SECRET", secret="s")
     assert "https://api.example.com/x" in caplog.text
     assert "SECRET" not in caplog.text
+
+
+def _feed(*guids):
+    items = "".join(f"<item><title>{g}</title><link>https://example.com/{g}</link><guid>{g}</guid></item>" for g in guids)
+    return f"<?xml version='1.0'?><rss><channel>{items}</channel></rss>"
+
+
+def test_rss_only_new_is_tracked_per_feed(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    feeds = {"https://a.example.com/rss": _feed("a1", "a2"), "https://b.example.com/rss": _feed("b1")}
+    monkeypatch.setattr(runtime, "http_call", lambda ctx, inputs, *, url, **kw: runtime.NodeResult("ok", data=feeds[url]))
+    ctx = types.SimpleNamespace(flow_name="two_feeds")
+
+    def guids(url):
+        return [it["guid"] for it in runtime.rss(ctx, [], url=url, only_new=True).data]
+
+    assert guids("https://a.example.com/rss") == ["a1", "a2"]
+    assert guids("https://b.example.com/rss") == ["b1"]
+    # a second run of the two nodes finds nothing new in either feed
+    assert guids("https://a.example.com/rss") == []
+    assert guids("https://b.example.com/rss") == []
+    feeds["https://a.example.com/rss"] = _feed("a3", "a1", "a2")
+    assert guids("https://a.example.com/rss") == ["a3"]
+
+
+def test_rss_only_new_reads_the_old_per_flow_state(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data/state").mkdir(parents=True)
+    (tmp_path / "data/state/legacy_rss.json").write_text('["a1"]')
+    monkeypatch.setattr(runtime, "http_call", lambda ctx, inputs, *, url, **kw: runtime.NodeResult("ok", data=_feed("a1", "a2")))
+    res = runtime.rss(types.SimpleNamespace(flow_name="legacy"), [], url="https://a.example.com/rss", only_new=True)
+    assert [it["guid"] for it in res.data] == ["a2"]

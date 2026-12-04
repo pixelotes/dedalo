@@ -66,3 +66,31 @@ def test_training_companion_is_picked_up_by_the_telegram_hub(workdir):
 def test_weekly_summary_does_not_listen_to_telegram(workdir):
     store.save_flow("resumen-entreno-semanal", get_template("resumen-entreno-semanal"), {"name": "Resumen", "enabled": True})
     assert collect_routes() == {}
+
+
+@pytest.mark.parametrize("reply,undo", [("✅ press banca 4x8 80 kg (primera vez)", True), ("Press banca: 3 sesiones, estancado.", False)])
+def test_training_companion_shows_undo_only_after_a_log(workdir, monkeypatch, reply, undo):
+    import httpx
+
+    from dedalo import runtime, scheduler
+
+    store.save_flow("companero-entreno", get_template("companero-entreno"), {"name": "Entreno", "enabled": True})
+    monkeypatch.setattr(runtime, "harness_agent", lambda ctx, inputs, **kw: runtime.NodeResult("ok", data=reply))
+    sent: list[dict] = []
+    real = httpx.Client
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 900}})
+
+    monkeypatch.setattr(runtime.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    payload = {"source": "telegram", "chat_id": "123456789", "user": {"id": "1"}, "text": "/gym press banca 4x8 80",
+               "command": "/gym", "args": "press banca 4x8 80", "message_id": 57, "reply_to_text": "", "date": "2026-12-04T10:00:00+00:00"}
+    scheduler.run_flow_sync("companero-entreno", "telegram", payload=payload)
+    assert len(sent) == 1 and sent[0]["text"] == reply
+    assert sent[0]["reply_parameters"]["message_id"] == 57
+    buttons = sent[0].get("reply_markup", {}).get("inline_keyboard")
+    if undo:
+        assert buttons[0][0]["text"] == "Deshacer" and buttons[0][0]["callback_data"].endswith(":undo:57")
+    else:
+        assert buttons is None

@@ -687,15 +687,20 @@ def rss(
         })
 
     flow_name = getattr(ctx, "flow_name", "default")
-    state_file = Path("data/state") / f"{flow_name}_rss.json"
+    # One file per feed, so several input.rss nodes in one flow do not overwrite each other's
+    # seen items. The old per-flow file is read once as a starting point.
+    state_file = Path("data/state") / f"{flow_name}_rss_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}.json"
+    legacy_file = Path("data/state") / f"{flow_name}_rss.json"
 
     if only_new:
         seen = set()
-        if state_file.is_file():
-            try:
-                seen = set(json.loads(state_file.read_text(encoding="utf-8")))
-            except Exception:
-                pass
+        for candidate in (state_file, legacy_file):
+            if candidate.is_file():
+                try:
+                    seen = set(json.loads(candidate.read_text(encoding="utf-8")))
+                    break
+                except Exception:
+                    pass
         current_guids = [it["guid"] for it in items]
         items = [it for it in items if it["guid"] not in seen]
         # Guardar nuevos
@@ -2620,6 +2625,7 @@ def document_text(
             doc = _extract_document(target, target.name, timeout=timeout, **opts)
             if doc.get("error"):
                 return NodeResult("error", error=doc["error"])
+            doc["path"] = target.relative_to(base).as_posix() if target.is_relative_to(base) else target.name
             return NodeResult("ok", data=doc)
 
         listing: list[tuple[str, Path, int, int]] = []
@@ -2646,6 +2652,7 @@ def document_text(
         done: dict[str, list[int]] = {}
         for rel, real, size, mtime in candidates[:max_items]:
             doc = _extract_document(real, real.name, timeout=timeout, **opts)
+            doc["path"] = rel  # relative to the documents folder: unique, and what read_document takes
             docs.append(doc)
             if not doc.get("error"):
                 done[rel] = [size, mtime]
@@ -8903,16 +8910,21 @@ def _split_telegram_text(text: str, parse_mode: str = "HTML", limit: int = _TG_L
     return [c for c in chunks if c.strip()] or [text[:limit]]
 
 
-def _tg_keyboard(buttons: str, inp: Inputs, flow_name: str) -> dict[str, Any]:
-    """Inline keyboard from `Label=data` lines (or `;`-separated); `{field}` comes from the first dict input."""
+def _tg_keyboard(buttons: str, inp: Inputs, flow_name: str, trigger: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Inline keyboard from `Label=data` lines (or `;`-separated). `{field}` comes from the first
+    dict input, else from the Telegram message that started the flow, so a flow whose last step
+    is an agent's text can still put the user's `{message_id}` in a button."""
     data = next((it.data for it in inp._items if it.ok and isinstance(it.data, dict)), {})
+    sources = [d for d in (data, trigger) if d]
 
     def fill(raw: str, label: str) -> str:
         def repl(m: re.Match) -> str:
-            try:
-                return str(_lookup_path(data, m.group(1)))
-            except KeyError:
-                raise ValueError(tr('Telegram button "{label}": field "{field}" not found in the input', label=label, field=m.group(1))) from None
+            for src in sources:
+                try:
+                    return str(_lookup_path(src, m.group(1)))
+                except KeyError:
+                    continue
+            raise ValueError(tr('Telegram button "{label}": field "{field}" not found in the input', label=label, field=m.group(1)))
         return re.sub(r"\{([A-Za-z_][\w.]*)\}", repl, raw)
 
     rows: list[list[dict[str, str]]] = []
@@ -8969,7 +8981,7 @@ def telegram(
     keyboard: dict[str, Any] | None = None
     if str(buttons or "").strip():
         try:
-            keyboard = _tg_keyboard(buttons, inp, getattr(ctx, "flow_name", "") or "")
+            keyboard = _tg_keyboard(buttons, inp, getattr(ctx, "flow_name", "") or "", trig)
         except ValueError as exc:
             return NodeResult("error", error=str(exc))
     reply_id = trig.get("message_id") if (reply_to and trig) else None
