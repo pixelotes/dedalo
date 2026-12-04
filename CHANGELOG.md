@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Four watcher templates, documented in `doc/templates.md`: `buscador-cve` (new CVEs of your products from NVD and CISA KEV, by Telegram), `buscador-cve-jira` (the same, one Jira ticket per CVE), `avisador-vulnerabilidades` (new vulnerabilities in Docker images with Trivy and in packages with OSV.dev) and `vigia-legislacion` (a Confluence page on the laws of a topic and region). Each keeps a memory of what it reported and retries what it could not deliver.
+- `transform.cve_audit` reads purl lines (`pkg:npm/lodash@4.17.20`) in a plain text component list.
 - Knowledge store nodes: `output.semantic` stores items, `input.semantic` searches them and `tool.semantic` gives an agent `search_memory`, and with `allow_write` `remember` and `forget`.
   - A store is one SQLite file in `data/state/semantic/`. Keyword search (BM25, SQLite FTS5, prefix matching) needs nothing else; embeddings from any OpenAI-compatible `/embeddings` endpoint are optional, and `hybrid` merges both rankings by reciprocal rank fusion.
   - Vectors are searched with a sign-bit Hamming filter and a float16 re-rank of the best 200. Unchanged documents are not embedded again, and a store refuses an embedding model other than its own.
@@ -55,6 +57,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `transform.cve_audit` reported every vulnerability as MEDIUM, with no summary, CVE alias or fixed version, because OSV's batch query returns only ids. It now fetches each record, computes the severity from the CVSS 3 score instead of guessing from the vector, marks records with no severity as `UNKNOWN`, and takes the fixed version of the audited package.
+- `output.confluence_page` with a fixed `title` published "Empty document." when its input was text; the text is now the content.
+- `output.jira_issue` in batch mode stopped at the first failed ticket, leaving the earlier ones created but unreported. It now goes on and reports each item's result or error.
 - `opentelemetry-api` is capped below 1.46, which changed `get_logger` and made FastAPI 0.165.1 fail every request with a `TypeError`.
 - `input.rss` with `only_new` keeps the seen items of each feed apart, so several feeds in one flow no longer overwrite each other. The old per-flow file is read once, so nothing is reported again.
 - Four templates (`resumen-correos-diario`, `auditoria-commits-git`, `auto-reparar-scraper`, `triaje-errores-coder`) passed `output.telegram` a parameter it does not take, which failed the run at the Telegram step. They now use the default `telegram-token` secret and `DEDALO_TELEGRAM_CHAT_ID`.

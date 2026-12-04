@@ -200,7 +200,8 @@ Dédalo has **76 modular nodes** grouped into three families:
 ### `transform.cve_audit`
 - **Label**: CVE / SBOM Audit (OSV.dev).
 - **Description**: Audits lists of components and dependencies by querying the **OSV.dev** open vulnerability database (Google / OpenSSF) through batch requests (up to 500 queries per call).
-- **Supported formats**: CycloneDX JSON SBOM, SPDX JSON, lists of dictionaries with PURL, or `requirements.txt`.
+- **Supported formats**: CycloneDX JSON SBOM, SPDX JSON, lists of dictionaries with PURL, or text with one component per line: a purl (`pkg:npm/lodash@4.17.20`) or `name==version` (`requirements.txt`).
+- **Details and severity**: the batch query only returns vulnerability ids, so the node then fetches each record from `/v1/vulns/<id>` (up to 300 per run, 8 at a time). Severity comes from the record's `database_specific.severity` (GitHub advisories) or from the CVSS 3 base score of its vector; with neither it is `UNKNOWN`, which `severity_threshold` treats as MEDIUM. The fixed version is the one given for the audited package.
 - **Output**: Structured dictionary with metrics (`total_packages`, `vulnerable_packages`, `total_vulnerabilities`, `highest_severity`), a detailed list of CVEs/GHSAs with the patched version (*fixed version*) and a professional Markdown table report.
 - **Parameters**: `ecosystem`, `severity_threshold` (ALL, LOW, MEDIUM, HIGH, CRITICAL), `max_results`, `timeout`.
 
@@ -334,7 +335,7 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
   - `add_comment`: Adds comments in rich Atlassian Document Format (ADF).
   - `update`: Modifies fields such as priority, summary or labels.
   - `transition`: Changes the ticket status in the workflow (e.g. "In Progress", "Resolved", "Closed").
-  - Supports batch processing (`batch`) when it receives a list of tickets.
+  - Supports batch processing (`batch`) when it receives a list of tickets or an object with an `issues` list. A failed item does not stop the batch: its result carries `error`, and the node fails only if every item failed. For `create`, an item's `summary` (or `title`), `analysis`, `priority` and `labels` fill the ticket.
 
 ### `output.confluence_page`
 - **Label**: Publish or Update in Confluence.
@@ -342,6 +343,7 @@ Tool nodes only connect to `transform.harness`. They emit a tool descriptor, not
 - **Modes**:
   - `create_or_update`: If the page exists (by `page_id` or `title`), it fetches its previous version and does a `PUT` incrementing the version (`version + 1`). If it does not exist, it creates it.
   - `append`: Keeps all the current content of the page and adds the new paragraphs or sections at the end.
+- **Content**: `content`, else the `content`, `plan`, `analysis` or `text` field of an object input, else the input text. Each paragraph (separated by a blank line) becomes a `<p>`.
 
 ### `output.git`
 - **Label**: Publish to Git.
