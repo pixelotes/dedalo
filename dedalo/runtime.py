@@ -6909,8 +6909,8 @@ def _semantic_item_text(item: Any, template: str) -> str:
     if isinstance(item, dict):
         if template:
             return _semantic_fill(item, template).strip()
-        for field in SEMANTIC_TEXT_FIELDS:
-            val = item.get(field)
+        for field_name in SEMANTIC_TEXT_FIELDS:
+            val = item.get(field_name)
             if isinstance(val, str) and val.strip():
                 return val.strip()
         return json.dumps(item, ensure_ascii=False, default=str)
