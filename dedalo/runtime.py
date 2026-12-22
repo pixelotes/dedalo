@@ -7,6 +7,7 @@ Los scripts compilados invocan directamente estas funciones sin sobrecarga de ru
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import ctypes
 import datetime
@@ -8381,16 +8382,25 @@ def jira_issue_output(
                 "action": "created",
             }
 
+    batch = isinstance(first, list) or (isinstance(first, dict) and isinstance(first.get("issues"), list))
     try:
         with httpx.Client(timeout=float(timeout)) as client:
             executed = []
             for item in items[:MAX_ITEMS]:
                 if not isinstance(item, dict):
                     item = {"raw": str(item)}
-                res = _execute_single(item, client)
-                executed.append(res)
+                if not batch:
+                    executed.append(_execute_single(item, client))
+                    continue
+                # a batch goes on after a failed item, so the caller knows which tickets exist
+                try:
+                    executed.append(_execute_single(item, client))
+                except Exception as exc:
+                    executed.append({"error": str(exc), "summary": str(item.get("summary") or item.get("title") or "")[:250]})
 
-            if len(executed) == 1 and not isinstance(first, list):
+            if executed and all("error" in r for r in executed):
+                return NodeResult("error", error=tr('Error in Jira operation ({act}): {exc}', act=act, exc=executed[0]["error"]))
+            if len(executed) == 1 and not batch:
                 return NodeResult("ok", data=executed[0])
             return NodeResult("ok", data={"processed": len(executed), "results": executed})
     except Exception as exc:
@@ -8448,8 +8458,9 @@ def confluence_page_output(
                 final_content = str(first["text"])
             else:
                 final_content = json.dumps(first, ensure_ascii=False, indent=2)
-    elif not final_title:
-        final_title = tr('Dédalo Document - {M}', M=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'))
+    else:
+        if not final_title:
+            final_title = tr('Dédalo Document - {M}', M=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'))
         if not final_content:
             final_content = raw_text or tr('Automatically generated content.')
 
@@ -10952,6 +10963,7 @@ _SEVERITY_ORDER = {
     "LOW": 1,
     "MEDIUM": 2,
     "MODERATE": 2,
+    "UNKNOWN": 2,  # no severity in the record: kept with MEDIUM so a threshold does not hide it
     "HIGH": 3,
     "CRITICAL": 4,
 }
@@ -11058,10 +11070,9 @@ def _parse_sbom_components(data: Any, default_eco: str = "") -> list[dict[str, s
                 if name:
                     components.append({"name": name, "version": version, "ecosystem": eco, "purl": purl})
             elif isinstance(item, str) and item.strip():
-                line = item.strip()
-                m = re.match(r"^([a-zA-Z0-9_\-\.\@\/]+)(?:==|@|>=|<=)([a-zA-Z0-9_\-\.]+)$", line)
-                if m:
-                    components.append({"name": m.group(1), "version": m.group(2), "ecosystem": default_eco or "PyPI", "purl": ""})
+                comp = _component_from_line(item, default_eco)
+                if comp:
+                    components.append(comp)
         return components
 
     # 5. Texto plano (requirements.txt o lista newline-separated)
@@ -11070,48 +11081,124 @@ def _parse_sbom_components(data: Any, default_eco: str = "") -> list[dict[str, s
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            m = re.match(r"^([a-zA-Z0-9_\-\.\@\/]+)(?:==|@|>=|<=)([a-zA-Z0-9_\-\.]+)$", line)
-            if m:
-                components.append({"name": m.group(1), "version": m.group(2), "ecosystem": default_eco or "PyPI", "purl": ""})
+            comp = _component_from_line(line, default_eco)
+            if comp:
+                components.append(comp)
 
     return components
 
 
-def _extract_severity_and_fix(vuln: dict) -> tuple[str, str, str]:
-    """Extrae (severity, fixed_version, cve_id) de un objeto de vulnerabilidad OSV."""
+def _component_from_line(line: str, default_eco: str = "") -> dict[str, str] | None:
+    """One component from a text line: a purl (pkg:npm/lodash@4.17.20) or name==version / name@version."""
+    line = line.split(" #", 1)[0].strip()
+    if line.startswith("pkg:"):
+        name, version, eco = _parse_purl(line)
+        return {"name": name, "version": version, "ecosystem": eco or default_eco or "PyPI", "purl": line} if name else None
+    m = re.match(r"^([a-zA-Z0-9_\-\.\@\/]+)(?:==|@|>=|<=)([a-zA-Z0-9_\-\.]+)$", line)
+    if m:
+        return {"name": m.group(1), "version": m.group(2), "ecosystem": default_eco or "PyPI", "purl": ""}
+    return None
+
+
+_CVSS3_WEIGHTS = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "UI": {"N": 0.85, "R": 0.62},
+    "CIA": {"H": 0.56, "L": 0.22, "N": 0.0},
+}
+
+
+def _cvss3_score(vector: str) -> float | None:
+    """Base score of a CVSS 3.0/3.1 vector (None if it is not a complete v3 vector)."""
+    if not str(vector or "").startswith("CVSS:3"):
+        return None
+    m = dict(part.split(":", 1) for part in str(vector).split("/")[1:] if ":" in part)
+    try:
+        changed = m["S"] == "C"
+        pr = {"N": 0.85, "L": 0.68 if changed else 0.62, "H": 0.5 if changed else 0.27}[m["PR"]]
+        av, ac, ui = _CVSS3_WEIGHTS["AV"][m["AV"]], _CVSS3_WEIGHTS["AC"][m["AC"]], _CVSS3_WEIGHTS["UI"][m["UI"]]
+        c, i, a = (_CVSS3_WEIGHTS["CIA"][m[k]] for k in ("C", "I", "A"))
+    except KeyError:
+        return None
+    iss = 1 - (1 - c) * (1 - i) * (1 - a)
+    impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 if changed else 6.42 * iss
+    if impact <= 0:
+        return 0.0
+    raw = min((1.08 if changed else 1.0) * (impact + 8.22 * av * ac * pr * ui), 10.0)
+    as_int = round(raw * 100000)  # CVSS 3.1 Roundup
+    return as_int / 100000.0 if as_int % 10000 == 0 else (math.floor(as_int / 10000) + 1) / 10.0
+
+
+def _cvss_severity(score: float) -> str:
+    if score >= 9.0:
+        return "CRITICAL"
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    return "LOW" if score > 0 else "NONE"
+
+
+def _extract_severity_and_fix(vuln: dict, package: str = "") -> tuple[str, str, str]:
+    """Extrae (severity, fixed_version, cve_id) de un objeto de vulnerabilidad OSV.
+
+    La severidad sale de database_specific.severity (GHSA) o de la puntuación CVSS 3 del vector;
+    sin ninguna de las dos es UNKNOWN. La versión corregida es la del paquete auditado cuando el
+    registro cubre varios paquetes."""
     vuln_id = vuln.get("id", "")
     aliases = vuln.get("aliases") or []
     cve_id = next((a for a in aliases if a.startswith("CVE-")), "") or vuln_id
 
-    sev_str = "MEDIUM"
+    sev_str = "UNKNOWN"
     db_spec = vuln.get("database_specific") or {}
-    if isinstance(db_spec, dict) and db_spec.get("severity"):
-        raw_sev = str(db_spec["severity"]).upper()
-        if raw_sev in ("CRITICAL", "HIGH", "MEDIUM", "MODERATE", "LOW"):
-            sev_str = "MEDIUM" if raw_sev == "MODERATE" else raw_sev
-    elif vuln.get("severity"):
-        for s in vuln["severity"]:
-            if isinstance(s, dict) and s.get("score"):
-                score = str(s["score"])
-                if "CVSS:" in score:
-                    if "/AV:N/AC:L/PR:N" in score or "/S:C/C:H/I:H/A:H" in score:
-                        sev_str = "CRITICAL"
-                    elif "/C:H" in score or "/I:H" in score:
-                        sev_str = "HIGH"
+    raw_sev = str(db_spec.get("severity") or "").upper() if isinstance(db_spec, dict) else ""
+    if raw_sev in ("CRITICAL", "HIGH", "MEDIUM", "MODERATE", "LOW"):
+        sev_str = "MEDIUM" if raw_sev == "MODERATE" else raw_sev
+    else:
+        scores = [_cvss3_score(s.get("score", "")) for s in vuln.get("severity") or [] if isinstance(s, dict)]
+        scores = [x for x in scores if x is not None]
+        if scores:
+            sev_str = _cvss_severity(max(scores))
 
+    affected = [a for a in vuln.get("affected") or [] if isinstance(a, dict)]
+    wanted = str(package or "").lower()
+    matching = [a for a in affected if str((a.get("package") or {}).get("name", "")).lower() == wanted] if wanted else []
     fixed_ver = ""
-    for aff in vuln.get("affected") or []:
-        if isinstance(aff, dict):
-            for rng in aff.get("ranges") or []:
-                if isinstance(rng, dict):
-                    for ev in rng.get("events") or []:
-                        if isinstance(ev, dict) and ev.get("fixed"):
-                            fixed_ver = str(ev["fixed"])
-                            break
+    for aff in matching or affected:
+        for rng in aff.get("ranges") or []:
+            if isinstance(rng, dict):
+                for ev in rng.get("events") or []:
+                    if isinstance(ev, dict) and ev.get("fixed"):
+                        fixed_ver = str(ev["fixed"])
+                        break
             if fixed_ver:
                 break
+        if fixed_ver:
+            break
 
     return sev_str, fixed_ver, cve_id
+
+
+OSV_DETAIL_LIMIT = 300
+
+
+def _osv_details(client: Any, ids: list[str], workers: int = 8) -> dict[str, dict]:
+    """Full OSV records for ids (querybatch only returns id and modified). A failed lookup is left out."""
+    def one(vid: str) -> tuple[str, dict | None]:
+        try:
+            resp = client.get(f"https://api.osv.dev/v1/vulns/{urllib.parse.quote(vid, safe='')}")
+            return vid, resp.json() if resp.status_code < 400 else None
+        except Exception:
+            return vid, None
+
+    out: dict[str, dict] = {}
+    if not ids:
+        return out
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, len(ids)))) as pool:
+        for vid, data in pool.map(one, ids):
+            if isinstance(data, dict):
+                out[vid] = data
+    return out
 
 
 def cve_audit(
@@ -11168,6 +11255,17 @@ def cve_audit(
                     return NodeResult("error", error=f"Error en OSV.dev API ({resp.status_code}): {resp.text[:200]}")
                 batch_res = resp.json().get("results", [])
                 all_vuln_results.extend(batch_res)
+            # querybatch only returns id and modified: fetch the full records (severity, fix, aliases)
+            bare: list[str] = []
+            for res_item in all_vuln_results:
+                for v in (res_item or {}).get("vulns") or []:
+                    vid = str(v.get("id") or "")
+                    if vid and vid not in bare and not (v.get("affected") or v.get("severity") or v.get("database_specific")):
+                        bare.append(vid)
+            details = _osv_details(client, bare[:OSV_DETAIL_LIMIT]) if bare else {}
+            for res_item in all_vuln_results:
+                if res_item and res_item.get("vulns"):
+                    res_item["vulns"] = [details.get(str(v.get("id") or ""), v) for v in res_item["vulns"]]
     except Exception as exc:
         return NodeResult("error", error=tr('Connection error with OSV.dev: {exc}', exc=exc))
 
@@ -11189,7 +11287,7 @@ def cve_audit(
             continue
 
         for v in vulns_found:
-            sev, fixed_ver, cve_id = _extract_severity_and_fix(v)
+            sev, fixed_ver, cve_id = _extract_severity_and_fix(v, comp.get("name", ""))
             sev_lvl = _SEVERITY_ORDER.get(sev, 2)
             if sev_lvl < min_level:
                 continue

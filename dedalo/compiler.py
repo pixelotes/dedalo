@@ -2838,6 +2838,7 @@ def compile_standalone(graph: Graph) -> str:
         "from __future__ import annotations",
         "",
         "import argparse",
+        "import concurrent.futures",
         "import contextlib",
         "import csv",
         "import ctypes",
