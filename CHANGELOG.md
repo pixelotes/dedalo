@@ -51,6 +51,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Human approvals on Telegram go through the bot reader when Dédalo is already polling that bot, so the two never take each other's updates.
 - The Docker image includes `poppler-utils` for PDF text extraction.
+- The Docker image precompiles bytecode for the app, its dependencies and the standard library. The image sets `PYTHONDONTWRITEBYTECODE` and ships no `.pyc`, so every start used to compile everything from source, which cost startup time and resident memory.
 - `output.telegram` splits long texts into several messages instead of cutting them at 4000 characters. It cuts at paragraphs or lines, closes and reopens HTML tags and Markdown code fences, and stops at `max_messages` (5) with a truncation note.
 
 ### Fixed
