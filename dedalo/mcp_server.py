@@ -132,8 +132,13 @@ def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
-def handle(message: Any) -> dict[str, Any] | None:
-    """Answers one JSON-RPC message. Returns None for notifications (the HTTP layer replies 202)."""
+def handle(message: Any, tools: Any = None) -> dict[str, Any] | None:
+    """Answers one JSON-RPC message. Returns None for notifications (the HTTP layer replies 202).
+
+    `tools` offers `list_tools` and `call_tool`: the served flows by default, or `agent_flows` for the
+    token of the external agent, which sees nothing else.
+    """
+    list_fn, call_fn = (tools.list_tools, tools.call_tool) if tools is not None else (list_tools, call_tool)
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
         return _error(message.get("id") if isinstance(message, dict) else None, -32600, "Invalid Request")
     if "id" not in message:
@@ -151,12 +156,12 @@ def handle(message: Any) -> dict[str, Any] | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": list_tools()}
+        result = {"tools": list_fn()}
     elif method == "tools/call":
         name = params.get("name")
         if not isinstance(name, str) or not name:
             return _error(msg_id, -32602, "Missing tool name")
-        result = call_tool(name, params.get("arguments"))
+        result = call_fn(name, params.get("arguments"))
         if result is None:
             return _error(msg_id, -32602, f"Unknown tool: {name}")
     else:

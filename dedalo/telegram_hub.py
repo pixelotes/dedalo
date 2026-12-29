@@ -8,7 +8,8 @@ Routing (per message, only from the chats each flow allows):
   - `/cmd` or `/cmd@thisbot` → the flow whose `commands` include `/cmd` (first by flow id on conflict);
   - anything else → the bot's default flow (empty `commands`) for that chat;
   - `/help`, `/start` or nothing to run → an automatic help with the commands of that chat.
-Button presses: `dedalo:<nonce>:y|n` are approvals (handed to runtime._tg_hub_answer, so the
+Button presses: `agentflow:<nonce>:y|n` approve the flows of an external agent (see agent_flows),
+`dedalo:<nonce>:y|n` are approvals (handed to runtime._tg_hub_answer, so the
 approver does not poll getUpdates itself) and `f:<ref>:<data>` go back to the flow with that ref.
 
 The payload each run receives as `ctx.payload` is described next to `runtime.TG_PAYLOAD_SOURCE`.
@@ -33,7 +34,7 @@ from typing import Any, Callable
 
 import httpx
 
-from dedalo import runtime, secrets, store
+from dedalo import agent_flows, agent_wake, runtime, secrets, store
 from dedalo.i18n import tr
 
 log = logging.getLogger(__name__)
@@ -166,6 +167,10 @@ def collect_routes() -> dict[str, tuple[str, list[Route]]]:
             continue
         bid = runtime._tg_bot_id(token)
         out.setdefault(bid, (token, []))[1].append(route)
+    if agent_flows.token() and agent_wake.chat_id():  # approvals of the flows an external agent creates
+        token = agent_wake.bot_token()
+        if token:
+            out.setdefault(runtime._tg_bot_id(token), (token, []))
     for _, routes in out.values():
         routes.sort(key=lambda r: r.flow_id)
     return out
@@ -415,6 +420,8 @@ class Bot:
                 parts = data.split(":")
                 if len(parts) == 3:
                     runtime._tg_hub_answer(self.id, parts[1], chat, parts[2] == "y", who)
+            elif data.startswith(agent_flows.CALLBACK_PREFIX):
+                await self._on_agent_flow(data, msg, chat, who)
             elif data.startswith(runtime.TG_CALLBACK_PREFIX):
                 ref, _, value = data[len(runtime.TG_CALLBACK_PREFIX):].partition(":")
                 routes = [r for r in self._allowed(chat) if runtime._tg_flow_ref(r.flow_id) == ref]
@@ -427,6 +434,16 @@ class Bot:
                     self._enqueue(chat, _Job(routes[0], payload))
         finally:
             await self.send("answerCallbackQuery", {"callback_query_id": cq.get("id")})
+
+    async def _on_agent_flow(self, data: str, msg: dict[str, Any], chat: str, who: str) -> None:
+        """Approve / Reject of a flow created by the external agent. Only counts in the owner's chat."""
+        parts = data.split(":")
+        if len(parts) != 3 or parts[2] not in ("y", "n") or chat != agent_wake.chat_id():
+            return
+        outcome = await asyncio.to_thread(agent_flows.decide, parts[1], parts[2] == "y", who)
+        text = f"{str(msg.get('text') or '')[:3600]}\n\n{outcome}".strip()
+        await self.send("editMessageText", {"chat_id": chat, "message_id": msg.get("message_id"), "text": text,
+                                            "link_preview_options": {"is_disabled": True}})
 
     def help_text(self, chat: str) -> str:
         lines = [tr("Available commands:")]

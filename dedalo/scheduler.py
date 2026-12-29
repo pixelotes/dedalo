@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from dedalo import compiler, cron, history, pycompile, runtime, store
+from dedalo import agent_wake, compiler, cron, history, pycompile, runtime, store
 from dedalo.i18n import tr
 
 RUN_HISTORY: dict[str, dict[str, Any]] = {}
@@ -27,6 +27,7 @@ class FlowContext:
     headers: dict[str, str] = field(default_factory=dict)
     run_id: str = ""  # run en curso en el historial: los sub-flujos lo enlazan como padre
     stack: tuple[str, ...] = ()  # cadena de flujos que han llamado a este (detección de ciclos)
+    public_only: bool = False  # created by an external agent: its requests only reach public sites
 
 
 SUBFLOW_MAX_DEPTH = 3
@@ -61,7 +62,7 @@ def run_flow_sync(flow_id: str, trigger_type: str = "schedule", *, payload: Any 
     )
 
     source = code_file.read_text(encoding="utf-8")
-    ctx = FlowContext(flow_name=flow_id, run_id=run_id, payload=payload)
+    ctx = FlowContext(flow_name=flow_id, run_id=run_id, payload=payload, public_only=bool(flow_meta.get("delegated")))
 
     # Espacio de nombres aislado para la ejecución
     ns: dict[str, Any] = {}
@@ -138,7 +139,8 @@ def run_subflow_sync(
         flow_name=graph.name or fid,
         trigger_type=f"{trigger_type}:{parent_run}" if parent_run else trigger_type,
     )
-    ctx = FlowContext(flow_name=fid, payload=payload, run_id=run_id, stack=chain)
+    delegated = bool((flow_data.get("meta") or {}).get("delegated"))
+    ctx = FlowContext(flow_name=fid, payload=payload, run_id=run_id, stack=chain, public_only=delegated)
     ns: dict[str, Any] = {}
     t0 = time.time()
     try:
@@ -252,11 +254,15 @@ class Scheduler:
                 RUN_HISTORY[fid]["duration"] = res["duration"]
                 RUN_HISTORY[fid]["last_success"] = time.time()
                 RUN_HISTORY[fid]["run_id"] = res.get("run_id")
+                report: dict[str, Any] = {"results": res.get("result"), "run_id": res.get("run_id") or ""}
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 RUN_HISTORY[fid]["status"] = "error"
                 RUN_HISTORY[fid]["error"] = str(exc)
+                report = {"error": str(exc) or type(exc).__name__}
+        # a failed node does not raise, so the result is checked too (outside the semaphore: it sends messages)
+        await asyncio.to_thread(agent_wake.after_run, fid, **report)
 
     async def _loop(self) -> None:
         while self._running:

@@ -1,9 +1,9 @@
 # Complete Dédalo Node Catalog
 
-Dédalo has **76 modular nodes** grouped into three families:
+Dédalo has **79 modular nodes** grouped into three families:
 - **Inputs (`input.*`)**: 30 nodes to ingest data from APIs, services, queues, hardware, repositories or files.
-- **Transforms (`transform.*`)**: 28 nodes to clean, filter, aggregate, compute, deduplicate, audit vulnerabilities (CVE/SBOM), scan for secrets (DLP), map data, add human approval gates, or enrich data with local algorithms or LLM agents.
-- **Outputs (`output.*`)**: 18 nodes to persist evidence, open incidents, update wikis, send alerts to messaging platforms (including Microsoft Teams) or run actions.
+- **Transforms (`transform.*`)**: 30 nodes to clean, filter, aggregate, compute, deduplicate, audit vulnerabilities (CVE/SBOM), scan for secrets (DLP), map data, add human approval gates, or enrich data with local algorithms or LLM agents.
+- **Outputs (`output.*`)**: 19 nodes to persist evidence, open incidents, update wikis, send alerts to messaging platforms (including Microsoft Teams) or run actions.
 
 ---
 
@@ -237,6 +237,10 @@ Dédalo has **76 modular nodes** grouped into three families:
 - **Labels**: Text Cleaners.
 - **Description**: `clean_html` removes tags and scripts; `clean_email` neutralizes prompt injection attacks hidden in emails via CSS (`font-size:0`, `display:none`), removes invisible Unicode characters (zero-width) and trims common signatures and legal disclaimers.
 
+### `transform.number` and `transform.format_list`
+- **Labels**: Text to Number, List to Text.
+- **Description**: `number` turns prices written as text (`1.234,56 €`, `$1,234.56`) into numbers, in a value, a record or a list, so that `transform.filter` or `transform.threshold` can compare them. `format_list` writes one block of text per element with `item_template` and emits `SKIPPED` when the list is empty, so nothing is sent.
+
 ### `transform.threshold` and `transform.router`
 - **Labels**: Conditional Flow Control.
 - **Description**: `threshold` stops execution by emitting the `SKIPPED` sentinel if a value does not exceed the configured limits; `router` branches the output into different paths according to condition rules.
@@ -384,6 +388,10 @@ The same flow handles the button: a `transform.router` (`field: callback`, `cond
 ### `output.command`
 - **Label**: Run Action (Shell).
 - **Description**: Runs commands or scripts on the host system as the final step of the flow (restarting services, running ansible, etc.). It has the same filtered environment and optional `sandbox` setting as `input.command`; note that an isolated command cannot reach host services such as `systemctl`.
+
+### `output.agent`
+- **Labels**: Wake the Agent.
+- **Description**: Sends the data and some `instructions` to the webhook of an external agent, with a daily limit. See [Flows created by an external agent](agent_flows.md).
 
 ### `output.healthcheck`
 - **Label**: Monitoring Ping (Heartbeat).

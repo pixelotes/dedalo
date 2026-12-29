@@ -157,6 +157,7 @@ def list_flows() -> list[dict[str, Any]]:
             "schedule": meta.get("schedule", ""),
             "enabled": meta.get("enabled", True),
             "updated_at": meta.get("updated_at", int(stamp[0][0] / 1e9)),
+            "delegated": bool(meta.get("delegated")),
         }
         facts = _graph_facts(p)
         _LIST_CACHE[flow_id] = (stamp, entry, facts)
@@ -311,7 +312,8 @@ def save_flow(
     graph_file.write_text(json.dumps(graph.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
     code_file.write_text(stamped_source, encoding="utf-8")
 
-    # Guardar metadatos
+    # Guardar metadatos. `delegated` (flow created by an external agent) survives a save from the editor
+    delegated = load_meta(s).get("delegated")
     current_meta = {
         "name": (meta_dict or {}).get("name", s),
         "description": (meta_dict or {}).get("description", ""),
@@ -319,6 +321,8 @@ def save_flow(
         "enabled": (meta_dict or {}).get("enabled", True),
         "updated_at": int(time.time()),
     }
+    if delegated:
+        current_meta["delegated"] = delegated
     meta_file = FLOWS_DIR / f"{s}.meta.json"
     meta_file.write_text(json.dumps(current_meta, indent=2, ensure_ascii=False), encoding="utf-8")
 

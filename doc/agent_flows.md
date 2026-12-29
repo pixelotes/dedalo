@@ -1,0 +1,66 @@
+# Flows Created by an External Agent
+
+An assistant that runs somewhere else (Moltis, Claude...) can delegate work to Dédalo: it creates small flows that watch pages, prices or feeds on a schedule, without spending tokens when they run. It gets a closed set of pieces, never the API.
+
+```text
+agent ── /mcp (its own token) ──▶ flow_create ──▶ saved, off ──▶ Telegram: Approve / Reject ──▶ on
+  ▲                                                                                          │
+  └──────────── webhook: news to judge, or a flow that fails ◀───────────────────────────────┘
+```
+
+## What the agent can do
+
+| Tool | What it does |
+| --- | --- |
+| `flow_test` | Runs some steps now, without saving or sending anything, and shows what each one returns. For a page without a working selector, it lists the repeated elements. |
+| `flow_create` | Saves a flow, off, and asks the owner for approval. The same name replaces the earlier version, which needs approval again. |
+| `flow_list` | Its flows: state, schedule, steps and last error. |
+| `flow_pause`, `flow_resume` | Only its own flows; it can resume only the version the owner approved. |
+
+A flow is a list of steps:
+
+| Piece | Node it becomes |
+| --- | --- |
+| `web`, `rss` | `input.http_call` (GET), `input.rss` |
+| `extract`, `json`, `text` | `transform.html_extract` (fails if nothing matches), `transform.json_path`, `transform.clean_html` |
+| `number`, `filter`, `condition` | `transform.number`, `transform.filter`, `transform.threshold` |
+| `list`, `merge`, `changes` | `transform.array_ops`, `transform.merge`, `transform.diff` |
+
+`deliver` says where the results go: `user` (Telegram, no model involved), `agent` (wakes it with the data and its own instructions) or `both`. Nothing is sent when there are no results.
+
+## Limits
+
+- Dédalo builds the graph from the steps, field by field. There is no way to ask for a script, a command, a secret, an HTTP method, a regular expression or another chat.
+- Requests only reach public web sites: http(s), default port, a DNS name whose addresses are all public. Redirects are checked too and the connection is pinned to the checked address. This also holds when the owner runs the flow by hand from the list.
+- The approval covers the exact graph, code and schedule shown in the message. If anything changes, the flow is off until it is approved again.
+- Runs at least 15 minutes apart, 12 steps, 30 flows, 5 waiting for approval.
+- The agent does not see or touch any other flow, and its token does not serve the flows with `input.mcp` ([Flows as MCP tools](mcp_server.md)).
+- Editing one of these flows in the editor keeps the network restriction. **The editor's own "run" and step buttons do not apply it**, as they run the graph as yours: read a flow before running it there.
+
+## When a flow fails
+
+Every scheduled flow that fails, whoever created it, is reported to the owner in Telegram and to the agent's webhook, at most once a day per flow. A node counts as failed when the flow has no branch for its error. Tokens in URLs are removed.
+
+Flows that handle personal data (mail, calendar, documents, databases, or that call such a flow) are only reported to the owner. Add others with `DEDALO_AGENT_PRIVATE_FLOWS`.
+
+## Setup
+
+| Variable | Meaning |
+| --- | --- |
+| `DEDALO_AGENT_TOKEN` | Token of the agent for `/mcp`. Without it, none of the tools exist. Use a different one from `DEDALO_MCP_TOKEN`. |
+| `DEDALO_AGENT_NAME` | Name shown to the owner and prefix of the flow ids (`Agent`). |
+| `DEDALO_AGENT_CHAT_ID` | Chat of the owner: approvals and failures (else `DEDALO_TELEGRAM_CHAT_ID`). Use a private chat: anyone in a group could approve. |
+| `DEDALO_AGENT_CHAT_SECRET` | Secret with the bot token (`telegram-token`). Dédalo polls this bot, so no other program can. |
+| `DEDALO_AGENT_WEBHOOK_URL` | Webhook that wakes the agent (JSON POST with a bearer token). |
+| `DEDALO_AGENT_WEBHOOK_SECRET` | Secret with that token (`agent-webhook`). |
+| `DEDALO_AGENT_MAX_WAKES` | Wake-ups per day, all flows together (20). Beyond it, only the owner is told. |
+| `DEDALO_AGENT_PRIVATE_FLOWS` | Flow ids whose failures never go to the agent. |
+
+Payload of the webhook:
+
+```json
+{"event_type": "flow.news", "flow": {"id": "...", "name": "...", "description": "..."},
+ "instructions": "...", "data": [...], "warning": "..."}
+```
+
+`flow.failed` carries `errors` (`node`, `type`, `error`) instead of `instructions` and `data`. The texts come from web sites: give the woken agent as few tools as possible.
