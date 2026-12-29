@@ -948,10 +948,14 @@ NODE_TYPES: dict[str, NodeSpec] = {
     "transform.diff": NodeSpec(
         category="transform",
         runtime_fn="diff_data",
-        optional={"key_field": "", "mode": "added", "state_key": ""},
+        optional={"key_field": "", "mode": "added", "state_key": "", "first_run": "report"},
         label='Change Detection (Diff)',
         output='new or changed items compared to the previous run',
         choices={
+            "first_run": [
+                {"value": "report", "label": 'Everything counts as new'},
+                {"value": "silent", "label": 'Only record the starting point'},
+            ],
             "mode": [
                 {"value": "added", "label": 'Only new items (added)'},
                 {"value": "modified", "label": 'Only modified (modified)'},
@@ -960,6 +964,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             ],
         },
         help={
+            "first_run": 'What to do the first time, when there is nothing to compare with.',
             "key_field": 'Unique identifier field (e.g. url, id, title). If empty, it is detected automatically.',
             "mode": 'Which set to emit: new, modified, removed, or the full summary.',
             "state_key": 'Optional identifier of the state memory.',
@@ -1401,6 +1406,26 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "ratio": 'Percentage of sentences to extract (0.0 to 1.0, e.g. 0.3 for 30%).',
         },
     ),
+    "transform.number": NodeSpec(
+        category="transform",
+        runtime_fn="number",
+        optional={"field": ""},
+        label='Text to Number',
+        output='the same data with a number instead of the text',
+        help={"field": 'Field with the price or number when the input is a record or a list of records (e.g. price). Understands 1.234,56 € and $1,234.56.'},
+    ),
+    "transform.format_list": NodeSpec(
+        category="transform",
+        runtime_fn="format_list",
+        optional={"item_template": "", "header": "", "limit": 10},
+        label='List to Text',
+        output='text with one block per element; SKIPPED when the list is empty',
+        help={
+            "item_template": 'Text for each element, with its fields in braces (e.g. {title}: {price}). Empty: all the fields.',
+            "header": 'First line of the message.',
+            "limit": 'Maximum number of elements; the rest are only counted.',
+        },
+    ),
     "transform.threshold": NodeSpec(
         category="transform",
         runtime_fn="threshold",
@@ -1465,6 +1490,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "header_text": "",
             "base_url": "",
             "limit": 10,
+            "fail_if_empty": False,
         },
         label='Extract with CSS Selector',
         output='list of dicts, texts or formatted report',
@@ -1476,6 +1502,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
             ],
         },
         help={
+            "fail_if_empty": 'Fail when nothing matches or a field is always empty, so a redesigned page does not go unnoticed.',
             "selector": "CSS selector for the container elements (e.g. 'div.new', 'article', 'h2 a').",
             "fields": "JSON or key=selector mapping of subfields (e.g. {'title': 'h2 a', 'link': 'h2 a@href'}).",
             "output_format": 'Desired output format.',
@@ -1599,6 +1626,8 @@ NODE_TYPES: dict[str, NodeSpec] = {
     "transform.merge": NodeSpec(
         category="transform",
         runtime_fn="merge",
+        optional={"flatten": False},
+        help={"flatten": 'Join the lists of the inputs into a single one instead of a list of lists.'},
         label='Merge Inputs',
         output='list with the results of the inputs',
     ),
@@ -2400,6 +2429,17 @@ NODE_TYPES: dict[str, NodeSpec] = {
             "method": 'HTTP method for the heartbeat request.',
             "send_status": 'Status to report to the monitor.',
             "send_payload": 'If True, sends the payload or data excerpt in the POST body.',
+        },
+    ),
+    "output.agent": NodeSpec(
+        category="output",
+        runtime_fn="agent_output",
+        optional={"instructions": "", "max_chars": 6000},
+        label='Wake the Agent',
+        output='delivery confirmation',
+        help={
+            "instructions": 'What the external agent should do with the data.',
+            "max_chars": 'Maximum size of the data sent to the agent.',
         },
     ),
     "output.alert": NodeSpec(

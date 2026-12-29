@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from dedalo import __version__, compiler, history, i18n, llms, mcp_server, pycompile, runtime, sandbox, scheduler, secrets, store, templates
+from dedalo import __version__, agent_flows, compiler, history, i18n, llms, mcp_server, pycompile, runtime, sandbox, scheduler, secrets, store, templates
 from dedalo.i18n import tr
 from dedalo.security import (
     BodyLimitMiddleware,
@@ -900,11 +900,15 @@ def telegram_status_endpoint() -> list[dict[str, Any]]:
 @app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
 async def mcp_endpoint(request: Request) -> Response:
     """Streamable HTTP endpoint (stateless, JSON responses). Disabled until DEDALO_MCP_TOKEN is set."""
-    expected = os.environ.get("DEDALO_MCP_TOKEN", "")
-    if not expected:
+    expected, agent = os.environ.get("DEDALO_MCP_TOKEN", ""), agent_flows.token()
+    if not expected and not agent:
         raise HTTPException(status_code=404, detail=tr('The MCP server is disabled: set DEDALO_MCP_TOKEN to enable it'))
-    if not bearer_token_ok(request.headers, expected):
-        raise HTTPException(status_code=401, detail=tr('Invalid MCP token'), headers={"WWW-Authenticate": "Bearer"})
+    # Each token has its own tools: the served flows, or the ones an external agent creates flows with
+    tools = None
+    if not (expected and bearer_token_ok(request.headers, expected)):
+        if not (agent and bearer_token_ok(request.headers, agent)):
+            raise HTTPException(status_code=401, detail=tr('Invalid MCP token'), headers={"WWW-Authenticate": "Bearer"})
+        tools = agent_flows
     if request.method != "POST":  # no SSE stream and no sessions to close
         return Response(status_code=405, headers={"Allow": "POST"})
     try:
@@ -913,7 +917,7 @@ async def mcp_endpoint(request: Request) -> Response:
         message = None
         reply: dict[str, Any] | None = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
     else:
-        reply = await asyncio.to_thread(mcp_server.handle, message)
+        reply = await asyncio.to_thread(mcp_server.handle, message, tools)
     if reply is None:
         return Response(status_code=202)
     return Response(content=json.dumps(reply, ensure_ascii=False), media_type="application/json")

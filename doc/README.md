@@ -24,6 +24,7 @@ Welcome to the technical documentation and architecture guide for **Dédalo**, t
    - In-memory secret masking (`sanitize_secrets`) for cybersecurity and infrastructure flows.
    - **[Agent harness and tool nodes](agent_harness.md)**: `transform.harness` with `tool.mail`, `tool.http`, `tool.mcp`, `tool.flow` and `tool.memory`, human approval over Telegram and state between runs.
    - **[Flows as MCP tools](mcp_server.md)**: `input.mcp` and `output.return` turn a flow into a tool served at `/mcp` and to the harness.
+   - **[Flows created by an external agent](agent_flows.md)**: an assistant creates flows from a closed set of pieces, the owner approves them in Telegram, and Dédalo wakes the assistant when it is needed.
 
 4. **[Standalone Export and Tree-Shaking](standalone_export.md)**
    - How to compile any visual graph into a single, fully self-contained `.py` file.

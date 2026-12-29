@@ -502,8 +502,25 @@ def http_call(
                 return NodeResult("ok", data=resp.text)
         return NodeResult("ok", data=resp.text)
 
+    # Flows created by an external agent only reach public sites (see netguard)
+    public_only = bool(getattr(ctx, "public_only", False))
+    if public_only and (method.upper() != "GET" or kwargs or secret):
+        return NodeResult("error", error=tr("This flow can only read public web pages (GET, without secrets)"))
+
     def attempt(target: str) -> tuple[NodeResult, Any, int]:
         """Un intento; devuelve (resultado, cabeceras de respuesta, estado HTTP; 0 si no hubo respuesta)."""
+        if public_only:
+            import importlib  # by name: the standalone export never gets here and must not depend on dedalo
+
+            netguard = importlib.import_module("dedalo.netguard")
+
+            try:
+                resp = netguard.get(target, headers=req_headers, timeout=float(timeout), use_curl=use_curl, impersonate=(impersonate or "").lower())
+                return parse(resp), resp.headers, resp.status_code
+            except netguard.BlockedURL as exc:
+                return NodeResult("error", error=str(exc)), {}, 400  # retrying does not help
+            except Exception as exc:
+                return NodeResult("error", error=f"Fallo HTTP: {exc}"), {}, 0
         if use_curl:
             try:
                 from curl_cffi import requests as curl
@@ -2801,12 +2818,12 @@ def _query_selector_all(root: _SimpleDOMElement, selector: str) -> list[_SimpleD
     for token in tokens:
         next_gen = []
         for p in current:
-            stack = list(p.children)
+            stack = p.children[::-1]
             while stack:
-                node = stack.pop(0)
+                node = stack.pop()
                 if _match_dom_token(node, token):
                     next_gen.append(node)
-                stack = list(node.children) + stack
+                stack.extend(reversed(node.children))
         current = next_gen
     return current
 
@@ -2822,6 +2839,7 @@ def html_extract(
     header_text: str = "",
     base_url: str = "",
     limit: int = 10,
+    fail_if_empty: bool = False,
 ) -> NodeResult:
     """Extrae datos de HTML utilizando selectores CSS ligeros sin dependencias externas."""
     inp = Inputs(inputs)
@@ -2838,6 +2856,8 @@ def html_extract(
     matched_elements = _query_selector_all(parser.root, selector)
     if limit and int(limit) > 0:
         matched_elements = matched_elements[: int(limit)]
+    if fail_if_empty and "@" not in selector and not matched_elements:
+        return NodeResult("error", error=tr("The selector '{selector}' matches nothing: the page may have changed", selector=selector))
 
     # Parsear fields si se proporcionaron
     fields_map: dict[str, str] = {}
@@ -2869,6 +2889,8 @@ def html_extract(
                 val = urllib.parse.urljoin(base_url, val)
             results_list.append(val)
 
+        if fail_if_empty and not results_list:
+            return NodeResult("error", error=tr("The selector '{selector}' matches nothing: the page may have changed", selector=selector))
         if output_format == "text":
             return NodeResult("ok", data="\n".join(results_list))
         return NodeResult("ok", data=results_list)
@@ -2891,6 +2913,9 @@ def html_extract(
             else:
                 rec[f_name] = ""
         records.append(rec)
+    empty = [f for f in fields_map if not any(r[f] for r in records)] if fail_if_empty else []
+    if empty:
+        return NodeResult("error", error=tr("No element has these fields: {fields}. The page may have changed", fields=", ".join(empty)))
 
     if output_format == "text":
         tmpl = item_template or "• " + " | ".join(f"{{{k}}}" for k in fields_map)
@@ -7961,9 +7986,14 @@ def summarize_text(
         return NodeResult("error", error=tr('LLM summarization failed: {exc}', exc=exc))
 
 
-def merge(ctx: Any, inputs: list[NodeResult]) -> NodeResult:
+def merge(ctx: Any, inputs: list[NodeResult], *, flatten: bool = False) -> NodeResult:
     """Combina los datos de múltiples entradas exitosas en una lista."""
     inp = Inputs(inputs)
+    if flatten:
+        out: list[Any] = []
+        for data in inp.all_ok():
+            out.extend(data if isinstance(data, list) else [data])
+        return NodeResult("ok", data=out)
     return NodeResult("ok", data=inp.all_ok())
 
 
@@ -8952,6 +8982,111 @@ def _tg_keyboard(buttons: str, inp: Inputs, flow_name: str, trigger: dict[str, A
     return {"inline_keyboard": rows}
 
 
+# Thousands separated by spaces or apostrophes, or any run of digits, dots and commas
+_NUMBER_RE = re.compile(r"-?\d{1,3}(?:[ \u00a0\u202f'\u2019]\d{3})+(?:[.,]\d+)?(?!\d)|-?\d+(?:[.,]\d+)*")
+
+
+def _parse_number(value: Any) -> float | None:
+    """First number of a text, in European or English notation: "1.234,56 €", "$1,234.56", "45,99"."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = _NUMBER_RE.search(str(value or "")[:2000])
+    if not m:
+        return None
+    num = re.sub(r"[ \u00a0\u202f'\u2019]", "", m.group(0))
+    dot, comma = num.count("."), num.count(",")
+    if dot and comma:  # the last separator is the decimal one
+        dec = "." if num.rfind(".") > num.rfind(",") else ","
+        num = num.replace("," if dec == "." else ".", "").replace(dec, ".")
+    elif dot or comma:
+        sep = "." if dot else ","
+        whole, _, tail = num.partition(sep)
+        thousands = dot + comma > 1 or (len(tail) == 3 and whole.lstrip("-") != "0")
+        num = num.replace(sep, "" if thousands else ".")
+    try:
+        return float(num)
+    except ValueError:
+        return None
+
+
+def number(ctx: Any, inputs: list[NodeResult], *, field: str = "") -> NodeResult:
+    """Turns prices and other numbers written as text into numbers that can be compared."""
+    data = Inputs(inputs).first_data()
+    if isinstance(data, list):
+        if not data:
+            return NodeResult("ok", data=[])
+        out: list[Any] = []
+        for item in data:
+            if isinstance(item, dict):
+                out.append({**item, field: _parse_number(item.get(field))})
+            else:
+                out.append(_parse_number(item))
+        if all((i.get(field) if isinstance(i, dict) else i) is None for i in out):
+            return NodeResult("error", error=tr("No number found in '{field}'", field=field))
+        return NodeResult("ok", data=out)
+    if isinstance(data, dict):
+        found = _parse_number(data.get(field))
+        return NodeResult("ok", data={**data, field: found}) if found is not None else NodeResult("error", error=tr("No number found in '{field}'", field=field))
+    found = _parse_number(data)
+    return NodeResult("ok", data=found) if found is not None else NodeResult("error", error=tr("No number found in the input"))
+
+
+def format_list(
+    ctx: Any,
+    inputs: list[NodeResult],
+    *,
+    item_template: str = "",
+    header: str = "",
+    limit: int = 10,
+) -> NodeResult:
+    """One text line (or block) per element, ready to be sent as a message. Nothing if there are no elements."""
+    data = Inputs(inputs).first_data()
+    items = data if isinstance(data, list) else [] if data is None or data == "" else [data]
+    if not items:
+        return SKIPPED
+    top = max(1, int(limit or 10))
+
+    def line(item: Any) -> str:
+        fields = item if isinstance(item, dict) else {"item": item}
+
+        def value(m: re.Match) -> str:
+            v = fields.get(m.group(1))
+            if isinstance(v, float) and v.is_integer():
+                v = int(v)
+            return "" if v is None else str(v) if not isinstance(v, (dict, list)) else json.dumps(v, ensure_ascii=False)
+
+        tmpl = item_template or "• " + " | ".join("{%s}" % k for k in fields)
+        return re.sub(r"\{([^{}\s]{1,60})\}", value, tmpl).strip()
+
+    parts = ([header.strip()] if header.strip() else []) + [line(i) for i in items[:top]]
+    if len(items) > top:
+        parts.append(tr("… and {count} more", count=len(items) - top))
+    return NodeResult("ok", data="\n\n".join(p for p in parts if p))
+
+
+def agent_output(ctx: Any, inputs: list[NodeResult], *, instructions: str = "", max_chars: int = 6000) -> NodeResult:
+    """Wakes the external agent (its webhook) with the data and what to do with it."""
+    import importlib
+
+    try:
+        agent_wake = importlib.import_module("dedalo.agent_wake")
+    except ImportError:
+        return NodeResult("error", error=tr("Only Dédalo itself can wake the agent, not an exported flow"))
+    data = Inputs(inputs).first_data()
+    if data is None or data == "" or data == []:
+        return NodeResult("ok", data=tr("No content to send"))
+    flow_id = getattr(ctx, "flow_name", "") or ""
+    error = agent_wake.wake(
+        "flow.news", flow_id, {"instructions": instructions, "data": agent_wake.clip(data, int(max_chars or 6000))},
+        delivery_id=f"{getattr(ctx, 'run_id', '') or time.time_ns()}-news",
+    )
+    if error:
+        return NodeResult("error", error=error)
+    return NodeResult("ok", data=tr("Agent notified"))
+
+
 def telegram(
     ctx: Any,
     inputs: list[NodeResult],
@@ -9059,6 +9194,7 @@ def diff_data(
     key_field: str = "",
     mode: str = "added",
     state_key: str = "",
+    first_run: str = "report",
 ) -> NodeResult:
     """Compara los datos actuales con la ejecución anterior y emite novedades o diferencias."""
     inp = Inputs(inputs)
@@ -9080,6 +9216,7 @@ def diff_data(
     state_file = Path("data/state") / f"{flow_name}_{s_key}.json"
 
     prev_snapshot: dict[str, Any] = {}
+    baseline = first_run == "silent" and not state_file.is_file()
     if state_file.is_file():
         try:
             prev_snapshot = json.loads(state_file.read_text(encoding="utf-8"))
@@ -9116,6 +9253,8 @@ def diff_data(
     except Exception:
         pass
 
+    if baseline:  # nothing to compare with yet: this run only records the starting point
+        added = []
     m = (mode or "added").lower().strip()
     if m == "added":
         return NodeResult("ok", data=added)
