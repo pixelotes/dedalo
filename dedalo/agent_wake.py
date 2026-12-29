@@ -5,7 +5,7 @@ scheduler, when a scheduled flow fails. Everything is off until it is configured
 
   DEDALO_AGENT_WEBHOOK_URL     webhook of the agent (JSON POST)
   DEDALO_AGENT_WEBHOOK_SECRET  name of the secret with its bearer token (`agent-webhook`)
-  DEDALO_AGENT_MAX_WAKES       wake-ups per day, all flows together (20)
+  DEDALO_AGENT_MAX_WAKES       wake-ups per day, all flows together (20); also messages from the agent
   DEDALO_AGENT_CHAT_ID         chat of the owner (else DEDALO_TELEGRAM_CHAT_ID)
   DEDALO_AGENT_CHAT_SECRET     name of the secret with the bot token (`telegram-token`)
   DEDALO_AGENT_PRIVATE_FLOWS   flows whose failures never go to the agent (ids, comma separated)
@@ -181,6 +181,20 @@ def tell_owner(text: str, buttons: list[list[dict[str, str]]] | None = None) -> 
     if resp.status_code >= 400:
         return tr("Telegram API error {status}", status=resp.status_code)
     return ""
+
+
+def relay(name: str, text: str) -> str:
+    """Message of the agent to the owner, signed with its name. Same daily limit as the wake-ups."""
+    today = time.strftime("%Y-%m-%d")
+    with _LOCK:
+        state = _load_state()
+        used = state.get("messages") if isinstance(state.get("messages"), dict) else {}
+        count = int(used.get("count") or 0) if used.get("day") == today else 0
+        if count >= _max_wakes():
+            return tr("The agent has already sent {count} messages today", count=count)
+        state["messages"] = {"day": today, "count": count + 1}
+        _save_state(state)
+    return tell_owner(f"{name}: {text}")
 
 
 # -- failures of scheduled flows ----------------------------------------------------------

@@ -417,6 +417,17 @@ def test_daily_limit_of_wake_ups(posts, monkeypatch):
     assert [p.url.endswith("/hook") for p in posts] == [True, False, False]  # the owner always knows
 
 
+def test_the_agent_can_write_to_the_owner(posts, monkeypatch):
+    monkeypatch.setenv("DEDALO_AGENT_MAX_WAKES", "1")
+    assert call("owner_message", {"text": " <b>Look</b> at this "}) == (False, {"sent": True})
+    assert posts[0].body["text"] == "Fox: <b>Look</b> at this"
+    assert posts[0].body["chat_id"] == CHAT and "parse_mode" not in posts[0].body and "reply_markup" not in posts[0].body
+    assert call("owner_message", {"text": "again"})[0]  # daily limit
+    assert call("owner_message", {"text": "  "})[0]
+    assert call("owner_message", {"text": "x", "chat_id": "5"})[0]
+    assert len(posts) == 1
+
+
 def test_nothing_happens_when_it_is_not_configured(posts, monkeypatch):
     monkeypatch.delenv("DEDALO_AGENT_WEBHOOK_URL")
     monkeypatch.delenv("DEDALO_AGENT_CHAT_ID")
