@@ -266,6 +266,21 @@ def test_other_flows_are_out_of_reach(web, posts):
     assert store.load_meta("salud")["enabled"] and store.load_meta("fox-cheap-games")["enabled"]
 
 
+def test_the_list_shows_only_the_basics_of_other_flows(web, posts):
+    graph = {"version": 1, "name": "x", "nodes": [{"id": "a", "type": "output.alert", "config": {"text": "private text"}}], "edges": []}
+    store.save_flow("mail", graph, {"name": "Mail", "description": "private description", "schedule": "0 8 * * *", "enabled": True})
+    store.save_flow("old", graph, {"name": "Old", "enabled": False})
+    history.record_run_finish(history.record_run_start("mail", "Mail"), "error", 0.1, error="private error")
+    create()
+    listed = call("flow_list")[1]
+    assert [f["name"] for f in listed["flows"]] == ["Cheap games"]
+    mail, old = listed["others"]
+    assert (mail["name"], mail["state"], mail["schedule"], mail["last_run"]["status"]) == ("Mail", "on", "0 8 * * *", "error")
+    assert set(mail) == {"name", "state", "schedule", "last_run"} and set(mail["last_run"]) == {"at", "status"}
+    assert old == {"name": "Old", "state": "off", "schedule": ""}
+    assert "private" not in json.dumps(listed)
+
+
 def test_limits(web, posts, monkeypatch):
     monkeypatch.setattr(agent_flows, "MAX_PENDING", 2)
     assert not create(name="one")[0] and not create(name="two")[0]

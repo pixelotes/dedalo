@@ -7,7 +7,8 @@ address or another chat.
 
 - A new or changed flow is saved disabled. The owner gets it in Telegram with Approve / Reject buttons,
   and the approval is tied to that exact content.
-- The agent can only list, pause and resume the flows it created (metadata `delegated`).
+- The agent can only change, pause and resume the flows it created (metadata `delegated`). Of the others it
+  sees the name, the schedule and whether they are on and went well: never their contents or their errors.
 - Their requests only reach public web sites (`FlowContext.public_only`, see netguard).
 """
 
@@ -110,7 +111,10 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "flow_list",
-        "description": "The flows you created: state, schedule, steps and last error.",
+        "description": (
+            "flows: the ones you created, with state, schedule, steps and last error. "
+            "others: the rest of the user's flows, only name, state, schedule and how the last run went; you cannot read, change or pause them."
+        ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
@@ -501,22 +505,33 @@ def _state_of(entry: dict[str, Any], delegated: dict[str, Any]) -> str:
     return "rejected by the user" if delegated.get("rejected") else "paused"
 
 
+def _when(run: dict[str, Any]) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(run.get("started_at") or 0)))
+
+
 def _list(_args: dict[str, Any]) -> dict[str, Any]:
-    out = []
-    for f in _mine():
+    out, others = [], []
+    for f in store.list_flows():
+        runs = history.list_runs(flow_id=f["id"], limit=1)
+        if not f.get("delegated"):
+            # Field by field: nothing else of the user's flows leaves here, not even the text of an error.
+            other = {"name": str(f["name"])[:120], "state": "on" if f.get("enabled") else "off", "schedule": f["schedule"]}
+            if runs:
+                other["last_run"] = {"at": _when(runs[0]), "status": runs[0]["status"]}
+            others.append(other)
+            continue
         delegated = store.load_meta(f["id"]).get("delegated") or {}
         spec = delegated.get("spec") or {}
         item = {
             "name": f["name"], "state": _state_of(f, delegated), "schedule": f["schedule"],
             "deliver": spec.get("deliver"), "steps": spec.get("steps"),
         }
-        runs = history.list_runs(flow_id=f["id"], limit=1)
         if runs:
             detail = history.get_run(runs[0]["id"]) or {}
             errors = [agent_wake.scrub(s["error"], 200) for s in detail.get("steps") or [] if s.get("status") == "error" and s.get("error")]
-            item["last_run"] = {"at": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(runs[0].get("started_at") or 0))), "errors": errors}
+            item["last_run"] = {"at": _when(runs[0]), "errors": errors}
         out.append(item)
-    return {"flows": out}
+    return {"flows": out, "others": others}
 
 
 def _pause(args: dict[str, Any]) -> dict[str, Any]:
