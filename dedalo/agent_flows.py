@@ -126,6 +126,17 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
+    {
+        "name": "owner_message",
+        "description": "Sends the user a short plain text message in Dédalo's Telegram chat, signed with your name. For what you conclude "
+                       "when a flow wakes you. Not for answering a conversation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 3000}},
+            "required": ["text"], "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
+    },
 ]
 
 _TEST_LOCK = threading.Lock()
@@ -525,6 +536,16 @@ def _resume(args: dict[str, Any]) -> dict[str, Any]:
     return {"name": args.get("name"), "state": "running"}
 
 
+def _message(args: dict[str, Any]) -> dict[str, Any]:
+    text = args["text"].strip()
+    if not text:
+        raise FlowError("text is empty")
+    problem = agent_wake.relay(agent_name(), text)
+    if problem:
+        raise FlowError(problem)
+    return {"sent": True}
+
+
 def _repeated(html_text: str) -> list[dict[str, Any]]:
     """Elements with a class that appear several times in a page: candidates for `extract`."""
     parser = runtime._SimpleDOMParser()
@@ -588,7 +609,8 @@ def _test(args: dict[str, Any]) -> dict[str, Any]:
         runtime.compact_memory()
 
 
-_HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "flow_pause": _pause, "flow_resume": _resume}
+_HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "flow_pause": _pause, "flow_resume": _resume,
+             "owner_message": _message}
 
 
 def list_tools() -> list[dict[str, Any]]:

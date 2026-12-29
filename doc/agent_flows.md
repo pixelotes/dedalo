@@ -16,6 +16,7 @@ agent ── /mcp (its own token) ──▶ flow_create ──▶ saved, off ─
 | `flow_create` | Saves a flow, off, and asks the owner for approval. The same name replaces the earlier version, which needs approval again. |
 | `flow_list` | Its flows: state, schedule, steps and last error. |
 | `flow_pause`, `flow_resume` | Only its own flows; it can resume only the version the owner approved. |
+| `owner_message` | Plain text to the owner's chat, signed with the agent's name. For agents whose answer to a webhook goes nowhere. |
 
 A flow is a list of steps:
 
@@ -53,7 +54,7 @@ Flows that handle personal data (mail, calendar, documents, databases, or that c
 | `DEDALO_AGENT_CHAT_SECRET` | Secret with the bot token (`telegram-token`). Dédalo polls this bot, so no other program can. |
 | `DEDALO_AGENT_WEBHOOK_URL` | Webhook that wakes the agent (JSON POST with a bearer token). |
 | `DEDALO_AGENT_WEBHOOK_SECRET` | Secret with that token (`agent-webhook`). |
-| `DEDALO_AGENT_MAX_WAKES` | Wake-ups per day, all flows together (20). Beyond it, only the owner is told. |
+| `DEDALO_AGENT_MAX_WAKES` | Wake-ups per day, all flows together (20). Beyond it, only the owner is told. The same limit applies to `owner_message`. |
 | `DEDALO_AGENT_PRIVATE_FLOWS` | Flow ids whose failures never go to the agent. |
 
 Payload of the webhook:

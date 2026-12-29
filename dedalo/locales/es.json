@@ -1426,6 +1426,7 @@
  "The agent's webhook answered HTTP {status}": "El webhook del agente ha respondido HTTP {status}",
  "The agent's webhook does not answer ({error})": "El webhook del agente no responde ({error})",
  "The agent could not be told: {reason}": "No se ha podido avisar al agente: {reason}",
+ "The agent has already sent {count} messages today": "El agente ya ha enviado {count} mensajes hoy",
  "The agent is looking at it.": "El agente lo está mirando.",
  "⚠️ {flow} failed": "⚠️ {flow} ha fallado",
  "… and {count} more": "… y {count} más",
