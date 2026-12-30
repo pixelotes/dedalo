@@ -38,6 +38,31 @@ A flow is a list of steps:
 - Of the flows it did not create, the agent only sees what `flow_list` gives in `others`. It cannot read their contents, data or errors, or change them, and its token does not serve the flows with `input.mcp` ([Flows as MCP tools](mcp_server.md)).
 - Editing one of these flows in the editor keeps the network restriction. **The editor's own "run" and step buttons do not apply it**, as they run the graph as yours: read a flow before running it there.
 
+## Gmail and Google Calendar
+
+With the secret `agent-google`, the same token also gets these tools. Without it they do not exist, and the flows never see them.
+
+| Tool | What it does |
+| --- | --- |
+| `mail_search`, `mail_read` | Search with Gmail's own syntax, and read one email as clean text: no hidden text, signatures or quoted replies, and with the host each link really goes to. Attachments are only listed. |
+| `mail_draft` | Leaves a draft, new or as an answer in its thread. The owner reviews and sends it. |
+| `calendar_events` | Events of the calendars shown, or of one. |
+| `calendar_create` | Creates an event, without guests. Asking for the same one twice does not duplicate it. |
+| `calendar_update` | Changes an event without guests, one day at a time if it repeats, and returns how it was before. |
+
+- **Permissions**: read messages (`gmail.messages.readonly`), create drafts (`gmail.drafts.create`), read calendars and events, and write events on the owner's own calendars (`calendar.events.owned`). Google itself refuses to send mail with them. They would allow deleting an event: there is no tool for that.
+- **Traces**: neither the run history nor the log keeps what is read or written.
+- **Limits**: 30 drafts and event changes per hour.
+- **What remains**: cleaning removes hidden text, not a visible instruction written to fool the model. An agent that reads mail and also browses can be tricked into taking what it read elsewhere. Anyone with the agent's token can read the mail, so keep it as you would the password.
+
+To connect an account:
+
+1. In the Google Cloud console, create a project, enable the Gmail and Google Calendar APIs, and create an OAuth client of type *Desktop app*. Download its JSON.
+2. On your computer, from the folder of the repository: `python3 -m dedalo.google_authorize client_secret_xxx.json`. It opens the browser and leaves the result in the clipboard, without showing it.
+3. Paste it in Dédalo as the secret `agent-google`, and delete the downloaded JSON.
+
+If you accept only some of the permissions, only the tools that can work with them appear. To disconnect it, delete the secret and remove the access in your Google account.
+
 ## When a flow fails
 
 Every scheduled flow that fails, whoever created it, is reported to the owner in Telegram and to the agent's webhook, at most once a day per flow. A node counts as failed when the flow has no branch for its error. Tokens in URLs are removed.
