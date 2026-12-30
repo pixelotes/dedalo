@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any
 
-from dedalo import agent_wake, compiler, cron, history, netguard, pycompile, runtime, scheduler, store
+from dedalo import agent_google, agent_wake, compiler, cron, history, netguard, pycompile, runtime, scheduler, store
 from dedalo.i18n import tr
 
 log = logging.getLogger("dedalo.agent")
@@ -629,12 +629,12 @@ _HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "fl
 
 
 def list_tools() -> list[dict[str, Any]]:
-    return TOOLS
+    return [*TOOLS, *agent_google.list_tools()]
 
 
 def call_tool(name: str, arguments: Any) -> dict[str, Any] | None:
     """Runs one of the agent's tools and returns an MCP tool result. None: there is no such tool."""
-    tool = next((t for t in TOOLS if t["name"] == name), None)
+    tool = next((t for t in list_tools() if t["name"] == name), None)
     if tool is None:
         return None
     args = arguments if arguments is not None else {}
@@ -642,8 +642,8 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any] | None:
     if problems:
         return _result("; ".join(problems)[:1500], is_error=True)
     try:
-        return _result(json.dumps(_HANDLERS[name](args), ensure_ascii=False, default=str))
-    except FlowError as exc:
+        return _result(json.dumps((_HANDLERS.get(name) or agent_google.HANDLERS[name])(args), ensure_ascii=False, default=str))
+    except (FlowError, agent_google.GoogleError) as exc:
         return _result(str(exc), is_error=True)
     except Exception as exc:
         log.exception("Agent tool %s failed", name)
