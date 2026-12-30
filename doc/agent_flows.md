@@ -49,8 +49,9 @@ With the secret `agent-google`, the same token also gets these tools. Without it
 | `calendar_events` | Events of the calendars shown, or of one. |
 | `calendar_create` | Creates an event, without guests. Asking for the same one twice does not duplicate it. |
 | `calendar_update` | Changes an event without guests, one day at a time if it repeats, and returns how it was before. |
+| `calendar_delete` | Deletes one event without guests, one day at a time if it repeats, and returns what it had. Google keeps deleted events in the calendar's bin for a while. |
 
-- **Permissions**: read messages (`gmail.messages.readonly`), create drafts (`gmail.drafts.create`), read calendars and events, and write events on the owner's own calendars (`calendar.events.owned`). Google itself refuses to send mail with them. They would allow deleting an event: there is no tool for that.
+- **Permissions**: read messages (`gmail.messages.readonly`), create drafts (`gmail.drafts.create`), read calendars and events, and write events on the owner's own calendars (`calendar.events.owned`). Google itself refuses to send mail with them.
 - **Traces**: neither the run history nor the log keeps what is read or written.
 - **Limits**: 30 drafts and event changes per hour.
 - **What remains**: cleaning removes hidden text, not a visible instruction written to fool the model. An agent that reads mail and also browses can be tricked into taking what it read elsewhere. Anyone with the agent's token can read the mail, so keep it as you would the password.

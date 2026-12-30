@@ -82,6 +82,9 @@ class FakeGoogle:
             for k, v in json.loads(body).items():
                 store[event_id][k] = {a: b for a, b in v.items() if b is not None} if isinstance(v, dict) else v
             return httpx.Response(200, json=store[event_id])
+        if request.method == "DELETE":
+            store[event_id]["status"] = "cancelled"
+            return httpx.Response(204)
         assert request.method == "GET"
         if event_id:
             return httpx.Response(200, json=store[event_id]) if event_id in store else httpx.Response(404, json={})
@@ -121,16 +124,16 @@ def test_tools_follow_the_secret_and_its_permissions(google, monkeypatch):
     assert not set(agent_google.HANDLERS) & names("flows-token")
     calendar_only = " ".join(s for s in agent_google.SCOPES if "calendar" in s)
     monkeypatch.setenv("DEDALO_SECRET_AGENT_GOOGLE", json.dumps({**ACCOUNT, "scope": calendar_only}))
-    assert {n for n in names() if n in agent_google.HANDLERS} == {"calendar_events", "calendar_create", "calendar_update"}
+    assert {n for n in names() if n in agent_google.HANDLERS} == {"calendar_events", "calendar_create", "calendar_update", "calendar_delete"}
     assert agent_flows.call_tool("mail_search", {}) is None
     for broken in ("", "not json", '{"client_id": "x"}'):
         monkeypatch.setenv("DEDALO_SECRET_AGENT_GOOGLE", broken)
         assert not set(agent_google.HANDLERS) & names()
 
 
-def test_nothing_can_send_or_delete():
+def test_nothing_can_send_mail_or_delete_it():
     assert not [s for s in agent_google.SCOPES if s.endswith(("send", "compose", "modify", "gmail.drafts", "mail.google.com/", "auth/calendar"))]
-    assert not [n for n in agent_google.HANDLERS if "send" in n or "delete" in n]
+    assert not [n for n in agent_google.HANDLERS if "send" in n or ("delete" in n and n != "calendar_delete")]
     assert google_authorize.SCOPES == agent_google.SCOPES
 
 
@@ -306,10 +309,29 @@ def test_update_moves_keeps_length_and_returns_what_was_there(google):
     {"recurrence": ["RRULE:FREQ=DAILY"]},
     {"status": "cancelled"},
 ])
-def test_update_refuses_what_affects_others_or_a_series(google, extra):
+def test_changes_refuse_what_affects_others_or_a_series(google, extra):
     google.events["me@example.com"] = {"a": timed("a", "x", "2027-01-15T17:00:00+01:00", "2027-01-15T18:00:00+01:00", **extra)}
     assert isinstance(call("calendar_update", id="a", title="y"), str)
-    assert not [c for c in google.calls if c[0] == "PATCH"]
+    assert isinstance(call("calendar_delete", id="a"), str)
+    assert not [c for c in google.calls if c[0] != "GET"]
+
+
+def test_delete_returns_what_is_needed_to_create_it_again(google):
+    made = call("calendar_create", title="Dentista", start="2027-01-15T10:00", location="Calle 1", description="x" * 900)
+    out = call("calendar_delete", id=made["id"])
+    assert out["deleted"] and google.calls[-1][0] == "DELETE" and google.calls[-1][2] == {"sendUpdates": "none"}
+    old = out["event"]
+    assert (old["title"], old["start"], old["location"], len(old["description"])) == ("Dentista", "2027-01-15T10:00:00+01:00", "Calle 1", 900)
+    assert "already deleted" in call("calendar_delete", id=made["id"])
+    assert call("calendar_create", **{k: old[k] for k in ("title", "start", "end", "location", "description")})["created"]
+
+
+def test_delete_only_in_own_calendars_and_with_a_valid_id(google):
+    google.events["team@group"] = {"c": timed("c", "x", "2027-01-15T17:00:00+01:00", "2027-01-15T18:00:00+01:00")}
+    assert "only be read" in call("calendar_delete", id="c", calendar="Team")
+    assert "Invalid id" in call("calendar_delete", id="../../x")
+    assert "Not found" in call("calendar_delete", id="nope")
+    assert not [c for c in google.calls if c[0] == "DELETE"]
 
 
 def test_writes_are_limited(google, monkeypatch):
