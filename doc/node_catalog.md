@@ -235,7 +235,7 @@ Dédalo has **79 modular nodes** grouped into three families:
 
 ### `transform.clean_email` and `transform.clean_html`
 - **Labels**: Text Cleaners.
-- **Description**: `clean_html` removes tags and scripts; `clean_email` neutralizes prompt injection attacks hidden in emails via CSS (`font-size:0`, `display:none`), removes invisible Unicode characters (zero-width) and trims common signatures and legal disclaimers.
+- **Description**: `clean_html` removes tags and scripts; `clean_email` neutralizes prompt injection attacks hidden in emails via CSS (`font-size:0`, `display:none`), removes invisible Unicode characters (zero-width) and trims common signatures and legal disclaimers. It also reads the `<style>` rules of the email, compares the text color with the background behind it, and shows the host each link really goes to. `strip_quotes` leaves out the earlier messages quoted in a reply.
 
 ### `transform.number` and `transform.format_list`
 - **Labels**: Text to Number, List to Text.

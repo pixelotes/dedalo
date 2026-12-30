@@ -55,6 +55,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Email cleaning (`transform.clean_email`, `input.imap`, `tool.mail`) no longer loses legitimate mail:
+  - A white background was taken for white text, and emptied the message. Text is now compared with the color behind it.
+  - A mention of privacy or data protection removed the whole paragraph. Only the lines that are a legal notice go.
+  - A hidden element without its end tag hid the rest of the message.
+  - An HTML message made only of tables or spans kept its tags.
+  - Text hidden by a class in a `<style>` block is now dropped.
+  - Links keep the host they go to, as in `Confirm [example.com]`.
+  - `transform.clean_email` has `strip_quotes` (off by default), which leaves out the earlier messages quoted in a reply.
 - `opentelemetry-api` is capped below 1.46, which changed `get_logger` and made FastAPI 0.165.1 fail every request with a `TypeError`.
 - `input.rss` with `only_new` keeps the seen items of each feed apart, so several feeds in one flow no longer overwrite each other. The old per-flow file is read once, so nothing is reported again.
 - Four templates (`resumen-correos-diario`, `auditoria-commits-git`, `auto-reparar-scraper`, `triaje-errores-coder`) passed `output.telegram` a parameter it does not take, which failed the run at the Telegram step. They now use the default `telegram-token` secret and `DEDALO_TELEGRAM_CHAT_ID`.

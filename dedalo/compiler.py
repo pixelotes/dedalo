@@ -1356,6 +1356,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
         optional={
             "strip_signatures": True,
             "strip_disclaimers": True,
+            "strip_quotes": False,
             "max_chars": 3000,
         },
         label='Clean Email',
@@ -1363,6 +1364,7 @@ NODE_TYPES: dict[str, NodeSpec] = {
         help={
             "strip_signatures": "Removes mechanical signatures (e.g. 'Sent from my iPhone', '-- ').",
             "strip_disclaimers": 'Removes legal notices and confidentiality/GDPR clauses.',
+            "strip_quotes": 'In replies, leaves out the earlier messages they quote. Forwarded messages stay.',
             "max_chars": 'Maximum number of characters allowed per email.',
         },
     ),

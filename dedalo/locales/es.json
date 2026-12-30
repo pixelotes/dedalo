@@ -665,6 +665,7 @@
  "Remote Git URL (required when cloning a nonexistent repo).": "URL remota de Git (requerida si se clona un repo inexistente).",
  "Remote branch to push to (default main).": "Rama remota hacia la que hacer push (por defecto main).",
  "Removes legal notices and confidentiality/GDPR clauses.": "Elimina avisos legales y cláusulas de confidencialidad/RGPD.",
+ "In replies, leaves out the earlier messages they quote. Forwarded messages stay.": "En las respuestas, omite los mensajes anteriores que citan. Los reenviados se conservan.",
  "Removes mechanical signatures (e.g. 'Sent from my iPhone', '-- ').": "Elimina firmas mecánicas (ej. 'Enviado desde mi iPhone', '-- ').",
  "Removes mechanical signatures and legal/GDPR clauses from the body.": "Elimina firmas mecánicas y cláusulas legales/RGPD del cuerpo.",
  "Replace matches": "Sustituir coincidencias",
