@@ -9874,111 +9874,409 @@ _INVISIBLE_CHARS_RE = re.compile(
     r"]"
 )
 
-_HIDDEN_CSS_RE = re.compile(
-    r"(?:"
-    r"display\s*:\s*none|"
-    r"visibility\s*:\s*hidden|"
-    r"opacity\s*:\s*0(?:\.0+)?(?:\s|;|$)|"
-    r"font-size\s*:\s*0(?:px|pt|em|rem|%)?(?:\s|;|$)|"
-    r"color\s*:\s*(?:transparent|white|#fff(?:fff)?|rgba\([^)]*,\s*0(?:\.0+)?\))|"
-    r"text-indent\s*:\s*-\d{3,}(?:px|em)?|"
-    r"(?:left|top)\s*:\s*-\d{3,}(?:px|em)?|"
-    r"height\s*:\s*0(?:px)?;\s*overflow\s*:\s*hidden|"
-    r"overflow\s*:\s*hidden;\s*height\s*:\s*0(?:px)?"
-    r")",
+_HTML_RE = re.compile(
+    r"<(?:html|body|div|p|br|hr|table|tbody|tr|td|th|span|a|img|ul|ol|li|h[1-6]|blockquote|font|center|style|b|i|strong|em)(?=[\s>/])[^>]*>",
     re.IGNORECASE,
 )
 
 _SIGNATURE_PATTERNS = [
     r"^--\s*$",                             # Delimitador estándar RFC 3676 (-- )
-    r"^_{3,}\s*$",                          # Separador de subrayados
-    r"enviado\s+desde\s+mi\s+(?:iphone|ipad|galaxy|móvil|dispositivo|teléfono)",
-    r"sent\s+from\s+my\s+(?:iphone|ipad|galaxy|phone|mobile|device)",
-    r"obtener\s+outlook\s+para\s+(?:ios|android)",
-    r"get\s+outlook\s+for\s+(?:ios|android)",
-    r"enviado\s+desde\s+correo\s+para\s+windows",
-    r"sent\s+from\s+mail\s+for\s+windows",
-    r"descarga\s+la\s+aplicaci[oó]n\s+de\s+(?:gmail|outlook)",
+    r"^\W*enviado\s+desde\s+mi\s+(?:iphone|ipad|galaxy|móvil|dispositivo|teléfono)",
+    r"^\W*sent\s+from\s+my\s+(?:iphone|ipad|galaxy|phone|mobile|device)",
+    r"^\W*obtener\s+outlook\s+para\s+(?:ios|android)",
+    r"^\W*get\s+outlook\s+for\s+(?:ios|android)",
+    r"^\W*enviado\s+desde\s+correo\s+para\s+windows",
+    r"^\W*sent\s+from\s+mail\s+for\s+windows",
+    r"^\W*descarga\s+la\s+aplicaci[oó]n\s+de\s+(?:gmail|outlook)",
 ]
-_SIGNATURE_RE = re.compile(r"|".join(f"(?:{p})" for p in _SIGNATURE_PATTERNS), re.IGNORECASE | re.MULTILINE)
+_SIGNATURE_RE = re.compile(r"|".join(f"(?:{p})" for p in _SIGNATURE_PATTERNS), re.IGNORECASE)
 
-_DISCLAIMER_PATTERNS = [
-    r"(?:este\s+mensaje|este\s+correo|la\s+informaci[oó]n\s+contenida\s+en\s+este\s+mensaje)[^\n.]{0,100}(?:confidencial|privilegiada|secreta)",
-    r"(?:aviso\s+legal|cl[aá]usula\s+de\s+confidencialidad|pol[ií]tica\s+de\s+privacidad|protecci[oó]n\s+de\s+datos)",
-    r"(?:this\s+email\s+and\s+any\s+files\s+transmitted|the\s+information\s+contained\s+in\s+this\s+email|this\s+message\s+is\s+confidential)",
-    r"(?:confidentiality\s+notice|disclaimer\s*:|if\s+you\s+are\s+not\s+the\s+intended\s+recipient)",
-]
-_DISCLAIMER_RE = re.compile(r"|".join(f"(?:{p})" for p in _DISCLAIMER_PATTERNS), re.IGNORECASE | re.MULTILINE)
+# A legal notice is recognized by how its line starts. A line that only mentions privacy or data protection is
+# content ("te mando el contrato de protección de datos") and stays.
+_DISCLAIMER_RE = re.compile(
+    r"^\W*(?:"
+    r"(?:este\s+(?:mensaje|correo|e-?mail)|la\s+informaci[oó]n\s+(?:contenida|incluida)\s+en\s+este\s+(?:mensaje|correo|e-?mail))\b.{0,160}?(?:confidencial|privilegiad|secret)|"
+    r"(?:aviso\s+legal|cl[aá]usula\s+de\s+confidencialidad|aviso\s+de\s+confidencialidad|protecci[oó]n\s+de\s+datos|informaci[oó]n\s+b[aá]sica\s+sobre\s+protecci[oó]n\s+de\s+datos)\s*[:.]|"
+    r"this\s+e-?mail\s+and\s+any\s+(?:files|attachments)\b|the\s+information\s+contained\s+in\s+this\s+e-?mail|"
+    r"this\s+(?:message|e-?mail)\b.{0,160}?confidential|"
+    r"confidentiality\s+notice|(?:legal\s+)?disclaimer\s*:|if\s+you\s+are\s+not\s+the\s+intended\s+recipient|"
+    r"si\s+(?:usted\s+)?no\s+es\s+(?:usted\s+)?el\s+destinatario"
+    r")",
+    re.IGNORECASE,
+)
+# Footer made only of legal links: "Aviso legal | Política de privacidad"
+_LEGAL_FOOTER_RE = re.compile(
+    r"^(?:[\s|·•,\-–/]*(?:aviso\s+legal|pol[ií]tica\s+de\s+(?:privacidad|cookies)|privacy\s+policy|legal\s+notice|protecci[oó]n\s+de\s+datos)(?:\s*\[[^\]\s]+\])?)+[\s|·•,.\-–/]*$",
+    re.IGNORECASE,
+)
+
+_QUOTE_INTRO_RE = re.compile(r"^(?:el|on|le|am|em|il)\b.{4,200}\b(?:escribi[oó]|wrote|a\s+[eé]crit|schrieb|escreveu|ha\s+scritto)\s*:$", re.IGNORECASE)
+_FORWARD_RE = re.compile(r"forwarded\s+message|mensaje\s+reenviado|begin\s+forwarded", re.IGNORECASE)
+_CUT_MARK = "[...]"
 
 _VOID_HTML_TAGS = frozenset({
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"
 })
+_BLOCK_TAGS = frozenset({
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "ul", "ol", "table", "section", "article", "header", "footer",
+    "blockquote", "center", "pre", "hr", "dl", "dt", "dd", "address",
+})
+# Closed by the start of any of the second set (end tags that HTML lets out), up to the boundary in the third
+_IMPLIED_END: tuple[tuple[frozenset[str], frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"p"}), _BLOCK_TAGS | {"li", "td", "th"}, frozenset({"td", "th", "table"})),
+    (frozenset({"li"}), frozenset({"li"}), frozenset({"ul", "ol", "table"})),
+    (frozenset({"td", "th"}), frozenset({"td", "th", "tr"}), frozenset({"table"})),
+    (frozenset({"tr"}), frozenset({"tr"}), frozenset({"table"})),
+    (frozenset({"head"}), frozenset({"body"}), frozenset()),
+)
+
+_CSS_COLORS = {
+    "white": (255, 255, 255), "black": (0, 0, 0), "red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255),
+    "yellow": (255, 255, 0), "gray": (128, 128, 128), "grey": (128, 128, 128), "silver": (192, 192, 192),
+    "whitesmoke": (245, 245, 245), "snow": (255, 250, 250), "ivory": (255, 255, 240), "ghostwhite": (248, 248, 255),
+    "floralwhite": (255, 250, 240), "lightgray": (211, 211, 211), "lightgrey": (211, 211, 211),
+    "navy": (0, 0, 128), "orange": (255, 165, 0),
+}
+_UNKNOWN_COLOR = (-1, -1, -1)  # an image, a gradient, a color not understood: never taken as hidden
+
+
+def _css_color(value: str) -> tuple[int, int, int] | None:
+    """RGB of a CSS color, None if it is transparent, _UNKNOWN_COLOR if it is not understood."""
+    v = value.strip().lower()
+    if v == "transparent":
+        return None
+    if v in _CSS_COLORS:
+        return _CSS_COLORS[v]
+    m = re.fullmatch(r"#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", v)
+    if m:
+        h = m.group(1)
+        if len(h) in (3, 4):
+            h = "".join(c * 2 for c in h)
+        if len(h) == 8 and int(h[6:], 16) < 13:
+            return None
+        return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    m = re.fullmatch(r"rgba?\(([^)]*)\)", v)
+    if m:
+        parts = [p for p in re.split(r"[\s,/]+", m.group(1).strip()) if p]
+        try:
+            nums = [float(p[:-1]) * (2.55 if i < 3 else 0.01) if p.endswith("%") else float(p) for i, p in enumerate(parts)]
+        except ValueError:
+            return _UNKNOWN_COLOR
+        if len(nums) >= 4 and nums[3] < 0.05:
+            return None
+        if len(nums) >= 3:
+            return int(nums[0]), int(nums[1]), int(nums[2])
+    return _UNKNOWN_COLOR
+
+
+def _css_background(style: dict[str, str]) -> tuple[int, int, int] | None:
+    """Background that a style paints, None if it paints none."""
+    image = style.get("background-image", "none")
+    if image not in ("none", "", "initial"):
+        return _UNKNOWN_COLOR
+    if "background-color" in style:
+        return _css_color(style["background-color"])
+    value = style.get("background", "")
+    if not value or value in ("none", "initial", "inherit"):
+        return None
+    if "url(" in value or "gradient" in value:
+        return _UNKNOWN_COLOR
+    for part in re.findall(r"rgba?\([^)]*\)|[^\s]+", value):
+        color = _css_color(part)
+        if color != _UNKNOWN_COLOR:
+            return color
+    return _UNKNOWN_COLOR
+
+
+def _css_number(value: str) -> float | None:
+    m = re.match(r"\s*(-?(?:\d+\.?\d*|\.\d+))", value or "")
+    return float(m.group(1)) if m else None
+
+
+def _css_declarations(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(normal, !important) declarations of a style, with lower-case names and values."""
+    normal: dict[str, str] = {}
+    important: dict[str, str] = {}
+    for item in re.sub(r"/\*.*?\*/", "", text or "", flags=re.S).split(";"):
+        name, sep, value = item.partition(":")
+        if not sep:
+            continue
+        value = value.strip().lower()
+        target = normal
+        if value.replace(" ", "").endswith("!important"):
+            target, value = important, value[:value.rindex("!")].strip()
+        target[name.strip().lower()] = value
+    return normal, important
+
+
+def _css_hides(style: dict[str, str]) -> bool:
+    """True when a style takes the element, with all it holds, out of sight."""
+    if style.get("display") == "none" or style.get("mso-hide") == "all":
+        return True
+    if style.get("visibility") in ("hidden", "collapse"):
+        return True
+    opacity = _css_number(style.get("opacity", ""))
+    if opacity is not None and opacity <= 0.05:
+        return True
+    if "hidden" in style.get("overflow", "") and any(_css_number(style.get(p, "")) == 0 for p in ("height", "max-height", "width", "max-width")):
+        return True
+    if any((_css_number(style.get(p, "")) or 0) <= -100 for p in ("text-indent", "left", "top", "margin-left", "margin-top")):
+        return True
+    return bool(re.search(r"rect\(\s*0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?\s*\)", style.get("clip", "")))
+
+
+def _css_tiny(value: str, inherited: bool) -> bool:
+    """Whether a font size cannot be read. Unlike `display`, a child can undo it: layouts use font-size:0 to close gaps."""
+    number = _css_number(value)
+    if number is None:
+        return inherited and not value.startswith(("small", "medium", "large", "x-", "xx-"))
+    if number <= 0:
+        return True
+    if value.endswith(("em", "%")) and not value.endswith("rem"):
+        return inherited
+    return number <= 1 and value.endswith(("px", "pt"))
+
+
+_CSS_COMPOUND_RE = re.compile(r"(\*|[a-z][a-z0-9]*)?((?:[.#][a-z0-9_-]+)*)\Z", re.IGNORECASE)
+_CSS_USED = frozenset({
+    "display", "mso-hide", "visibility", "opacity", "font-size", "overflow", "height", "max-height", "width", "max-width",
+    "text-indent", "left", "top", "margin-left", "margin-top", "clip", "color", "background", "background-color", "background-image",
+})
+_MAX_CSS_RULES = 400
+
+
+def _css_rules(html_text: str) -> list[tuple[tuple[int, int], list[tuple[str, frozenset[str], str]], dict[str, str], dict[str, str]]]:
+    """Rules of the <style> blocks that can hide something: (specificity, compound selectors, normal, important).
+
+    Rules inside @media are left out: in emails they are the mobile layout, and hide what the desktop one shows.
+    """
+    css = " ".join(re.findall(r"<style\b[^>]*>(.*?)(?:</style|\Z)", html_text, re.IGNORECASE | re.DOTALL))[:200_000]
+    css = re.sub(r"/\*.*?\*/|<!--|-->", " ", css, flags=re.S)
+    rules = []
+    depth, start, selector = 0, 0, ""
+    for m in re.finditer(r"[{};]", css):
+        ch = m.group()
+        if ch == ";":
+            if depth == 0:  # @import, @charset
+                start = m.end()
+            continue
+        if ch == "{":
+            if depth == 0:
+                selector, start = css[start:m.start()].strip(), m.end()
+            depth += 1
+            continue
+        if depth == 0:
+            start = m.end()
+            continue
+        depth -= 1
+        if depth:
+            continue
+        body, start = css[start:m.start()], m.end()
+        if selector.startswith("@"):
+            continue
+        normal, important = _css_declarations(body)
+        normal = {k: v for k, v in normal.items() if k in _CSS_USED}
+        important = {k: v for k, v in important.items() if k in _CSS_USED}
+        if not normal and not important:
+            continue
+        for one in selector.split(","):
+            compounds = []
+            for part in one.replace(">", " ").split():
+                found = _CSS_COMPOUND_RE.match(part)
+                if not found:
+                    break
+                marks = re.findall(r"[.#][A-Za-z0-9_-]+", found.group(2) or "")
+                compounds.append((
+                    "" if found.group(1) in (None, "*") else found.group(1).lower(),
+                    frozenset(x[1:] for x in marks if x[0] == "."),
+                    next((x[1:] for x in marks if x[0] == "#"), ""),
+                ))
+            else:
+                if compounds:
+                    weight = (sum(bool(c[2]) for c in compounds), sum(len(c[1]) for c in compounds))
+                    rules.append((weight, compounds, normal, important))
+            if len(rules) >= _MAX_CSS_RULES:
+                break
+        if len(rules) >= _MAX_CSS_RULES:
+            break
+    rules.sort(key=lambda r: r[0])  # stable: with the same weight, the last one wins
+    return rules
+
+
+@dataclass(slots=True)
+class _MailElement:
+    tag: str
+    classes: frozenset[str]
+    id: str
+    hidden: bool
+    quoted: bool
+    color: tuple[int, int, int] | None
+    background: tuple[int, int, int]
+    tiny: bool = False
+    href: str = ""
+    text_from: int = 0
 
 
 class EmailSanitizerParser(HTMLParser):
     """Convierte HTML de correo a texto limpio suprimiendo scripts, estilos,
-    comentarios HTML y elementos ocultos vía CSS/atributos (anti prompt injection)."""
+    comentarios HTML y elementos ocultos vía CSS/atributos (anti prompt injection).
 
-    def __init__(self):
+    It keeps the stack of open elements, so an end tag that is missing or left over does not hide the rest of
+    the message, and it knows the color behind each text: white on white is hidden, a white background is not.
+    """
+
+    ignored_tags = frozenset({"script", "style", "head", "title", "template", "noscript", "iframe", "object", "svg", "select"})
+
+    def __init__(self, rules: list[Any] | None = None):
         super().__init__()
-        self.output_chunks: list[str] = []
-        self.hidden_depth = 0
-        self.ignored_tags = {"script", "style", "head", "title", "meta", "link", "template", "noscript", "iframe", "object", "embed"}
+        self.output_chunks: list[tuple[str, bool]] = []  # (text, is inside a quoted reply)
+        self.rules = rules or []
+        self.stack: list[_MailElement] = [_MailElement("", frozenset(), "", False, False, (0, 0, 0), (255, 255, 255))]
+
+    def _emit(self, text: str) -> None:
+        self.output_chunks.append((text, self.stack[-1].quoted))
+
+    def _style(self, tag: str, attrs: dict[str, str], classes: frozenset[str], ident: str) -> dict[str, str]:
+        style: dict[str, str] = {}
+        forced: dict[str, str] = {}
+        for _weight, compounds, normal, important in self.rules:
+            if not self._matches(compounds, tag, classes, ident):
+                continue
+            style.update(normal)
+            forced.update(important)
+        normal, important = _css_declarations(attrs.get("style", ""))
+        return {**style, **normal, **forced, **important}
+
+    def _matches(self, compounds: list[tuple[str, frozenset[str], str]], tag: str, classes: frozenset[str], ident: str) -> bool:
+        def fits(c: tuple[str, frozenset[str], str], t: str, cl: frozenset[str], i: str) -> bool:
+            return (not c[0] or c[0] == t) and c[1] <= cl and (not c[2] or c[2] == i)
+
+        if not fits(compounds[-1], tag, classes, ident):
+            return False
+        left = len(compounds) - 2
+        for el in reversed(self.stack):
+            if left < 0:
+                break
+            if fits(compounds[left], el.tag, el.classes, el.id):
+                left -= 1
+        return left < 0
+
+    def _close(self, tags: frozenset[str], boundary: frozenset[str]) -> None:
+        for i in range(len(self.stack) - 1, max(0, len(self.stack) - 64), -1):
+            if self.stack[i].tag in tags:
+                self._pop_to(i)
+                return
+            if self.stack[i].tag in boundary:
+                return
+
+    def _pop_to(self, index: int) -> None:
+        while len(self.stack) > index:
+            el = self.stack.pop()
+            if el.href and not el.hidden:
+                label = "".join(t for t, _q in self.output_chunks[el.text_from:]).strip()
+                shown = re.sub(r"^(?:https?://)?(?:www\.)?([^/\s?#]+).*$", r"\1", label.lower(), flags=re.S) if " " not in label else ""
+                if label and shown != el.href:
+                    self.output_chunks.append((f" [{el.href}]", el.quoted))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
-        tag_lower = tag.lower()
-        attr_dict = {k.lower(): (v or "") for k, v in attrs}
+        attr = {k.lower(): (v or "") for k, v in attrs}
+        for closed, by, boundary in _IMPLIED_END:
+            if tag in by:
+                self._close(closed, boundary)
+        parent = self.stack[-1]
+        classes, ident = frozenset(attr.get("class", "").split()), attr.get("id", "")
+        style = self._style(tag, attr, classes, ident)
 
-        is_hidden = False
-        if tag_lower in self.ignored_tags:
-            is_hidden = True
-        elif "hidden" in attr_dict:
-            is_hidden = True
-        elif attr_dict.get("aria-hidden", "").lower() == "true":
-            is_hidden = True
-        else:
-            style = attr_dict.get("style", "")
-            if style and _HIDDEN_CSS_RE.search(style):
-                is_hidden = True
+        background = parent.background
+        if attr.get("bgcolor"):
+            background = _css_color(attr["bgcolor"]) or background
+        if attr.get("background"):
+            background = _UNKNOWN_COLOR
+        background = _css_background(style) or background
+        color = parent.color
+        if tag == "font" and attr.get("color"):
+            color = _css_color(attr["color"])
+        if style.get("color") not in (None, "inherit", "initial", "unset", ""):
+            color = _css_color(style["color"])
 
-        if is_hidden:
-            if tag_lower not in _VOID_HTML_TAGS:
-                self.hidden_depth += 1
+        tiny = _css_tiny(style["font-size"], parent.tiny) if "font-size" in style else parent.tiny
+
+        hidden = (
+            parent.hidden or tag in self.ignored_tags or "hidden" in attr
+            or attr.get("aria-hidden", "").lower() == "true" or _css_hides(style)
+        )
+        quoted = parent.quoted or "gmail_quote" in classes or "gmail_quote_container" in classes or (
+            tag == "blockquote" and attr.get("type", "").lower() == "cite"
+        )
+        if not hidden:
+            if tag == "li":
+                self._emit("\n• ")
+            elif tag in ("td", "th"):
+                self._emit(" | ")
+            elif tag in _BLOCK_TAGS or tag == "br":
+                self._emit("\n")
+        if tag in _VOID_HTML_TAGS:
             return
-        if self.hidden_depth > 0:
-            if tag_lower not in _VOID_HTML_TAGS:
-                self.hidden_depth += 1
-            return
+        host = ""
+        if tag == "a":
+            m = re.match(r"\s*https?://(?:[^/?#@\s]*@)?(?:www\.)?([^/?#:\s]+)", attr.get("href", ""), re.IGNORECASE)
+            host = m.group(1).lower() if m else ""
+        self.stack.append(_MailElement(tag, classes, ident, hidden, quoted, color, background, tiny, host, len(self.output_chunks)))
 
-        if tag_lower in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article"):
-            self.output_chunks.append("\n")
-        elif tag_lower == "br":
-            self.output_chunks.append("\n")
-        elif tag_lower == "li":
-            self.output_chunks.append("\n• ")
-        elif tag_lower in ("td", "th"):
-            self.output_chunks.append(" | ")
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]):
+        self.handle_starttag(tag, attrs)  # in HTML, <div/> opens a div
 
     def handle_endtag(self, tag: str):
-        tag_lower = tag.lower()
-        if self.hidden_depth > 0:
-            self.hidden_depth -= 1
+        if tag in _VOID_HTML_TAGS:
             return
-
-        if tag_lower in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "ul", "ol", "table"):
-            self.output_chunks.append("\n")
+        for i in range(len(self.stack) - 1, max(0, len(self.stack) - 512), -1):  # bounded: nesting is up to the sender
+            if self.stack[i].tag == tag:
+                visible = not self.stack[i].hidden
+                self._pop_to(i)
+                if visible and tag in _BLOCK_TAGS:
+                    self._emit("\n")
+                return
+            if self.stack[i].tag == "table" and tag in ("div", "span", "p", "a", "font", "b", "center"):
+                return  # an end tag inside a table does not close what is outside it
 
     def handle_data(self, data: str):
-        if self.hidden_depth > 0:
+        el = self.stack[-1]
+        if el.hidden or el.tiny:
             return
-        self.output_chunks.append(data)
+        if data.strip() and el.background != _UNKNOWN_COLOR and el.color != _UNKNOWN_COLOR:
+            if el.color is None or max(abs(a - b) for a, b in zip(el.color, el.background, strict=True)) <= 12:
+                return  # same color as what is behind it
+        self._emit(re.sub(r"[ \t\r\n\f]+", " ", data))
 
     def handle_comment(self, data: str):
         # Descartar comentarios HTML por completo (vector común de prompt injection)
         pass
 
-    def get_text(self) -> str:
-        return "".join(self.output_chunks)
+    def finish(self) -> None:
+        self._pop_to(1)
+
+    def get_text(self, *, quotes: bool = True) -> str:
+        return "".join(t for t, quoted in self.output_chunks if quotes or not quoted)
+
+
+def _drop_quoted_lines(lines: list[str]) -> list[str]:
+    """Removes the lines of a plain text reply that quote the earlier message ("> ...") and the line that introduces them."""
+    kept: list[str] = []
+    for line in lines:
+        if not line.startswith(">"):
+            kept.append(line)
+            continue
+        if kept and kept[-1] == _CUT_MARK:
+            continue
+        while kept and not kept[-1]:
+            kept.pop()
+        # "El lun, 28 dic 2026, Ana <ana@example.com> escribió:", often broken in two lines
+        for size in (1, 2, 3):
+            if len(kept) >= size and _QUOTE_INTRO_RE.match(" ".join(kept[-size:])):
+                del kept[-size:]
+                break
+        kept.append(_CUT_MARK)
+    return kept
 
 
 def clean_email_content(
@@ -9987,45 +10285,52 @@ def clean_email_content(
     is_html: bool = False,
     strip_signatures: bool = True,
     strip_disclaimers: bool = True,
+    strip_quotes: bool = False,
     max_chars: int = 3000,
 ) -> str:
     """Limpia el contenido de un correo: procesa HTML si aplica, suprime
-    inyecciones ocultas, caracteres invisibles, firmas mecánicas y disclaimers."""
+    inyecciones ocultas, caracteres invisibles, firmas mecánicas y disclaimers.
+
+    Links keep the host they really go to ("Confirmar [example.com]"). With `strip_quotes`, the earlier
+    messages quoted in a reply become "[...]"; forwarded messages stay.
+    """
     if not content:
         return ""
 
-    if is_html or ("<html" in content.lower() or "<body" in content.lower() or "<div" in content.lower() or "<p" in content.lower() or "<br" in content.lower()):
+    text = content
+    if is_html or _HTML_RE.search(content):
+        parser = EmailSanitizerParser(_css_rules(content))
         try:
-            parser = EmailSanitizerParser()
             parser.feed(content)
             parser.close()
+            parser.finish()
             text = parser.get_text()
         except Exception:
-            text = re.sub(r"<[^>]+>", " ", content)
-    else:
-        text = content
+            plain = re.sub(r"<(script|style)\b.*?</\1\s*>|<!--.*?-->", " ", content, flags=re.IGNORECASE | re.DOTALL)
+            text = re.sub(r"<[^>]+>", " ", plain)
+        else:
+            quoted = "".join(t for t, q in parser.output_chunks if q)
+            if strip_quotes and quoted.strip() and not _FORWARD_RE.search(quoted[:400]):
+                own = parser.get_text(quotes=False)
+                if own.strip():
+                    text = own.rstrip() + "\n" + _CUT_MARK
 
     # Descartar caracteres Unicode invisibles / tag plane (anti jailbreak smuggling)
     text = _INVISIBLE_CHARS_RE.sub("", text)
 
-    lines = [line.strip() for line in text.splitlines()]
+    lines = [re.sub(r"[ \t\u00a0]+", " ", line).strip() for line in text.splitlines()]
+    if strip_quotes and any(not line.startswith(">") for line in lines if line):
+        lines = _drop_quoted_lines(lines)
     clean_lines = []
     for line in lines:
         if strip_signatures and _SIGNATURE_RE.search(line):
             break
-        clean_lines.append(line)
+        if strip_disclaimers and (_DISCLAIMER_RE.search(line) or (line and _LEGAL_FOOTER_RE.match(line))):
+            continue
+        if line.strip("| ") or not line:  # rows of a layout table with nothing in them
+            clean_lines.append(re.sub(r"^\|\s+(?=[^|]*$)", "", line))
 
-    result_text = "\n".join(clean_lines)
-
-    if strip_disclaimers and _DISCLAIMER_RE.search(result_text):
-        paragraphs = result_text.split("\n\n")
-        retained = []
-        for p in paragraphs:
-            if not _DISCLAIMER_RE.search(p):
-                retained.append(p)
-        result_text = "\n\n".join(retained)
-
-    result_text = re.sub(r"\n{3,}", "\n\n", result_text).strip()
+    result_text = re.sub(r"\n{3,}", "\n\n", "\n".join(clean_lines)).strip()
 
     if max_chars and max_chars > 0:
         result_text = result_text[:max_chars]
@@ -10039,6 +10344,7 @@ def clean_email_node(
     *,
     strip_signatures: bool = True,
     strip_disclaimers: bool = True,
+    strip_quotes: bool = False,
     max_chars: int = 3000,
 ) -> NodeResult:
     """Nodo de transformación para limpiar textos o listas de correos eliminando
@@ -10057,6 +10363,7 @@ def clean_email_node(
                         str(body),
                         strip_signatures=bool(strip_signatures),
                         strip_disclaimers=bool(strip_disclaimers),
+                        strip_quotes=bool(strip_quotes),
                         max_chars=int(max_chars or 3000),
                     )
                 if "subject" in new_item:
@@ -10067,6 +10374,7 @@ def clean_email_node(
                     str(item),
                     strip_signatures=bool(strip_signatures),
                     strip_disclaimers=bool(strip_disclaimers),
+                    strip_quotes=bool(strip_quotes),
                     max_chars=int(max_chars or 3000),
                 ))
         return NodeResult("ok", data=cleaned_list)
@@ -10076,6 +10384,7 @@ def clean_email_node(
         text,
         strip_signatures=bool(strip_signatures),
         strip_disclaimers=bool(strip_disclaimers),
+        strip_quotes=bool(strip_quotes),
         max_chars=int(max_chars or 3000),
     )
     return NodeResult("ok", data=cleaned)
