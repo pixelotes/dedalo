@@ -23,6 +23,7 @@ The same flow is used in two ways, with one contract:
 | `description` | What the tool does and when to use it. The model reads it. |
 | `parameters` | JSON Schema (`type: object`) of the arguments. Calls that do not match are rejected before the flow starts. |
 | `run_outputs` | Off (default): MCP calls skip the flow's other `output.*` nodes and the tool is announced as read-only. On: they run, and the tool is announced as one that changes things. |
+| `agent` | Off (default). On: the tool is also offered to the external agent, with its own token ([Flows created by an external agent](agent_flows.md)). |
 | `timeout` | Seconds an MCP call waits (120). After that the caller gets an error; the flow cannot be killed and finishes in the background. |
 
 `output.return` marks the result. With a `schema` the input must match it (JSON text written by a model, even inside a ``` fence, is parsed first); otherwise the node fails and the caller gets the error. Without the node, the result is the data of the flow's last nodes, as in sub-flows.

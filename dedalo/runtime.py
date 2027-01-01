@@ -1220,6 +1220,7 @@ def mcp_trigger(
     description: str = "",
     parameters: str = "",
     run_outputs: bool = False,
+    agent: bool = False,
     timeout: float = 120.0,
 ) -> NodeResult:
     """Start of a flow served as a tool (MCP server and tool.flow): outputs the call's arguments."""

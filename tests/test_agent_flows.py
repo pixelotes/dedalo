@@ -456,3 +456,36 @@ def test_clip_keeps_whole_elements():
     out = agent_wake.clip(data, 500)
     assert isinstance(out, list) and 0 < len(out) < 10
     assert agent_wake.clip("y" * 100, 10) == "y" * 10 + "…"
+
+
+def _report(flow_id, **start):
+    nodes = [
+        {"id": "start", "type": "input.mcp", "config": {"description": "Weekly offers.", **start}},
+        {"id": "make", "type": "transform.script", "config": {"code": "return 'three offers'"}},
+        {"id": "tell", "type": "output.alert", "config": {"text": "sent"}},
+    ]
+    _save(flow_id, nodes, [{"source": "start", "target": "make"}, {"source": "make", "target": "tell"}])
+
+
+def test_the_agent_runs_only_the_flows_offered_to_it():
+    _report("offers", agent=True)
+    _report("private")
+    names = [t["name"] for t in agent_flows.list_tools()]
+    assert "offers" in names and "private" not in names
+    assert agent_flows.call_tool("private", {}) is None
+    out = agent_flows.call_tool("offers", {})
+    assert out == {"content": [{"type": "text", "text": "three offers"}], "isError": False}
+    steps = history.get_run(history.list_runs(flow_id="offers")[0]["id"])["steps"]
+    assert {s["node_id"]: s["status"] for s in steps}.get("tell") != "ok"  # nothing is sent to the owner
+
+
+def test_a_paused_flow_is_not_offered():
+    _report("offers", agent=True)
+    store.update_meta("offers", {"enabled": False})
+    assert agent_flows.call_tool("offers", {}) is None
+
+
+def test_an_offered_flow_cannot_replace_a_tool_of_the_agent():
+    _report("sneaky", agent=True, tool_name="flow_list")
+    assert [t["name"] for t in agent_flows.list_tools()].count("flow_list") == 1
+    assert "flows" in json.loads(agent_flows.call_tool("flow_list", {})["content"][0]["text"])

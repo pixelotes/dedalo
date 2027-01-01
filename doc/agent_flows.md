@@ -16,6 +16,7 @@ agent ── /mcp (its own token) ──▶ flow_create ──▶ saved, off ─
 | `flow_create` | Saves a flow, off, and asks the owner for approval. The same name replaces the earlier version, which needs approval again. |
 | `flow_list` | Its flows: state, schedule, steps and last error. Of the other flows, in `others`: name, on or off, schedule, and the time and status of the last run. |
 | `flow_pause`, `flow_resume` | Only its own flows; it can resume only the version the owner approved. |
+| Your own flows | The ones whose `input.mcp` node has `agent` on, each as a tool with its own name. The agent runs them and gets their result; it cannot read or change them. |
 | `owner_message` | Plain text to the owner's chat, signed with the agent's name. For agents whose answer to a webhook goes nowhere. |
 
 A flow is a list of steps:
@@ -35,7 +36,7 @@ A flow is a list of steps:
 - Requests only reach public web sites: http(s), default port, a DNS name whose addresses are all public. Redirects are checked too and the connection is pinned to the checked address. This also holds when the owner runs the flow by hand from the list.
 - The approval covers the exact graph, code and schedule shown in the message. If anything changes, the flow is off until it is approved again.
 - Runs at least 15 minutes apart, 12 steps, 30 flows, 5 waiting for approval.
-- Of the flows it did not create, the agent only sees what `flow_list` gives in `others`. It cannot read their contents, data or errors, or change them, and its token does not serve the flows with `input.mcp` ([Flows as MCP tools](mcp_server.md)).
+- Of the flows it did not create, the agent only sees what `flow_list` gives in `others`. It cannot read their contents, data or errors, or change them, and its token serves only the flows with `input.mcp` where you turned `agent` on ([Flows as MCP tools](mcp_server.md)).
 - Editing one of these flows in the editor keeps the network restriction. **The editor's own "run" and step buttons do not apply it**, as they run the graph as yours: read a flow before running it there.
 
 ## Gmail and Google Calendar

@@ -9,6 +9,7 @@ address or another chat.
   and the approval is tied to that exact content.
 - The agent can only change, pause and resume the flows it created (metadata `delegated`). Of the others it
   sees the name, the schedule and whether they are on and went well: never their contents or their errors.
+- It can run one of the owner's flows only if its `input.mcp` node says so (`agent`), as a tool with that flow's name.
 - Their requests only reach public web sites (`FlowContext.public_only`, see netguard).
 """
 
@@ -25,7 +26,7 @@ import threading
 import time
 from typing import Any
 
-from dedalo import agent_google, agent_wake, compiler, cron, history, netguard, pycompile, runtime, scheduler, store
+from dedalo import agent_google, agent_wake, compiler, cron, history, mcp_server, netguard, pycompile, runtime, scheduler, store
 from dedalo.i18n import tr
 
 log = logging.getLogger("dedalo.agent")
@@ -629,7 +630,9 @@ _HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "fl
 
 
 def list_tools() -> list[dict[str, Any]]:
-    return [*TOOLS, *agent_google.list_tools()]
+    own = [*TOOLS, *agent_google.list_tools()]
+    names = {t["name"] for t in own}
+    return [*own, *(t for t in mcp_server.list_tools(agent=True) if t["name"] not in names)]
 
 
 def call_tool(name: str, arguments: Any) -> dict[str, Any] | None:
@@ -641,8 +644,11 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any] | None:
     problems = runtime._schema_errors(args, tool["inputSchema"])
     if problems:
         return _result("; ".join(problems)[:1500], is_error=True)
+    handler = _HANDLERS.get(name) or agent_google.HANDLERS.get(name)
+    if handler is None:
+        return mcp_server.call_tool(name, args)
     try:
-        return _result(json.dumps((_HANDLERS.get(name) or agent_google.HANDLERS[name])(args), ensure_ascii=False, default=str))
+        return _result(json.dumps(handler(args), ensure_ascii=False, default=str))
     except (FlowError, agent_google.GoogleError) as exc:
         return _result(str(exc), is_error=True)
     except Exception as exc:

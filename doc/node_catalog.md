@@ -37,7 +37,7 @@ Dédalo has **79 modular nodes** grouped into three families:
 ### `input.mcp`
 - **Label**: MCP Tool (start).
 - **Description**: Makes the flow a tool with a name, a description and typed arguments (`parameters`, a JSON Schema). It is served to external agents at `/mcp` (when `DEDALO_MCP_TOKEN` is set) and to a harness through `tool.flow`. See [Flows as MCP tools](mcp_server.md).
-- **Parameters**: `tool_name` (empty: the flow id), `description`, `parameters`, `run_outputs` (off: MCP calls skip the other `output.*` nodes), `timeout` (120 s).
+- **Parameters**: `tool_name` (empty: the flow id), `description`, `parameters`, `run_outputs` (off: MCP calls skip the other `output.*` nodes), `agent` (off: the external agent does not get the tool), `timeout` (120 s).
 - **Output**: The arguments of the call (`{}` on a manual or scheduled run).
 
 ### `input.telegram`
