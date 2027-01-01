@@ -15,7 +15,7 @@ agent ── /mcp (its own token) ──▶ flow_create ──▶ saved, off ─
 | `flow_test` | Runs some steps now, without saving or sending anything, and shows what each one returns. For a page without a working selector, it lists the repeated elements. |
 | `flow_create` | Saves a flow, off, and asks the owner for approval. The same name replaces the earlier version, which needs approval again. |
 | `flow_list` | Its flows: state, schedule, steps and last error. Of the other flows, in `others`: name, on or off, schedule, and the time and status of the last run. |
-| `flow_run` | Runs now a flow of yours with access `run` and returns its result. The flow's `output.*` nodes are skipped. |
+| `flow_run` | Runs now a flow of yours with access `run` and returns its result, with `arguments` if it takes any. The flow's `output.*` nodes are skipped unless you allow them. |
 | `flow_pause`, `flow_resume` | Only its own flows; it can resume only the version the owner approved. |
 | `owner_message` | Plain text to the owner's chat, signed with the agent's name. For agents whose answer to a webhook goes nowhere. |
 
@@ -42,7 +42,14 @@ Each flow you create has a level, in the editor (flow settings, *External agent*
 
 No level lets it read or change a flow of yours: outside the editor, a flow is edited only by who created it (`created_by` in its metadata: `owner`, or `agent:<name>`), and the agent needs your approval for its own. If you change `DEDALO_AGENT_NAME`, the flows created from then on belong to the new name.
 
-Runs are one at a time and wait 90 seconds at most. `flow_run` skips the `output.*` nodes and does not mark news as seen, so the next scheduled run still reports them. What other nodes do is not skipped: an `input.http_call` with POST is sent. An imported flow is never runnable until you say so here; `private` is kept.
+Runs are one at a time and wait 90 seconds at most. `flow_run` skips the `output.*` nodes and does not mark news as seen, so the next scheduled run still reports them. What other nodes do is not skipped: an `input.http_call` with POST is sent.
+
+A flow with access `run` that starts with `input.mcp` ([Flows as MCP tools](mcp_server.md)) can also take data from the agent:
+
+- **Arguments**: `flow_list` shows the JSON Schema of its `parameters`, and `flow_run` checks the `arguments` against it before running anything. Any other flow refuses arguments.
+- **Outputs**: with `run_outputs` on, its `output.*` nodes do run, so the agent can make it save or send, and news are marked as seen. `flow_list` shows it with `sends`.
+
+An imported flow is never runnable until you say so here; `private` is kept.
 
 ## Limits
 
@@ -50,7 +57,7 @@ Runs are one at a time and wait 90 seconds at most. `flow_run` skips the `output
 - Requests only reach public web sites: http(s), default port, a DNS name whose addresses are all public. Redirects are checked too and the connection is pinned to the checked address. This also holds when the owner runs the flow by hand from the list.
 - The approval covers the exact graph, code and schedule shown in the message. If anything changes, the flow is off until it is approved again.
 - Runs at least 15 minutes apart, 12 steps, 30 flows, 5 waiting for approval.
-- Of the flows it did not create, the agent only sees what `flow_list` gives in `others`. It cannot read their contents, data or errors, or change them, and its token does not serve the flows with `input.mcp` ([Flows as MCP tools](mcp_server.md)).
+- Of the flows it did not create, the agent only sees what `flow_list` gives in `others`. It cannot read their contents, data or errors, or change them, except the arguments of those it can run. Its token does not serve the flows with `input.mcp` as tools of their own.
 - Editing one of these flows in the editor keeps the network restriction. **The editor's own "run" and step buttons do not apply it**, as they run the graph as yours: read a flow before running it there.
 
 ## Gmail and Google Calendar
