@@ -542,3 +542,55 @@ def test_a_run_on_demand_does_not_use_up_the_news():
     assert call("flow_run", {"name": "news"}) == first
     run_scheduled("news")
     assert call("flow_run", {"name": "news"}) != first  # the scheduled run did mark them as seen
+
+
+ASK = {"type": "object", "properties": {"item": {"type": "string", "maxLength": 20}}, "required": ["item"], "additionalProperties": False}
+
+
+def _taking(fid, run_outputs, access="run"):
+    nodes = [
+        {"id": "ask", "type": "input.mcp", "config": {"parameters": json.dumps(ASK), "run_outputs": run_outputs}},
+        {"id": "new", "type": "transform.diff", "config": {}},
+        {"id": "keep", "type": "output.state", "config": {"key": "item", "scope": "list"}},
+    ]
+    _save(fid, nodes, [{"source": "ask", "target": "new"}, {"source": "ask", "target": "keep"}])
+    store.update_meta(fid, {"agent_access": access})
+
+
+def test_arguments_reach_a_flow_that_declares_them():
+    _taking("add", False)
+    _taking("hidden", False, "visible")
+    _offer("offers", "run")
+    others = {f["name"]: f for f in call("flow_list")[1]["others"]}
+    assert others["add"]["arguments"] == ASK and "sends" not in others["add"]
+    assert "arguments" not in others["hidden"] and "arguments" not in others["offers"]
+    error, out = call("flow_run", {"name": "add", "arguments": {"item": "milk"}})
+    assert not error and "milk" in json.dumps(out)
+    assert runtime._state_load("list") == {}  # its output nodes stay out
+
+
+def test_wrong_arguments_run_nothing():
+    _taking("add", True)
+    _offer("offers", "run")
+    for args in ({}, {"item": 3}, {"item": "x" * 21}, {"item": "milk", "other": 1}):
+        error, text = call("flow_run", {"name": "add", "arguments": args})
+        assert error and "Invalid arguments" in text
+    assert call("flow_run", {"name": "add"})[0]  # the required one is missing
+    assert "no arguments" in call("flow_run", {"name": "offers", "arguments": {"item": "milk"}})[1]
+    assert call("flow_run", {"name": "offers", "arguments": "milk"})[0]
+    assert not call("flow_run", {"name": "offers", "arguments": {}})[0]
+    assert history.list_runs(flow_id="add") == [] and runtime._state_load("list") == {}
+
+
+def test_arguments_do_not_tell_which_private_flows_exist():
+    _taking("secret", True, "private")
+    told = {call("flow_run", {"name": n, "arguments": {"bad": 1}})[1].replace(n, "X") for n in ("secret", "missing")}
+    assert len(told) == 1
+
+
+def test_output_nodes_run_only_if_the_owner_allows_them():
+    _taking("add", True)
+    assert call("flow_list")[1]["others"][0]["sends"] is True
+    assert not call("flow_run", {"name": "add", "arguments": {"item": "milk"}})[0]
+    assert runtime._state_load("list")["item"] == {"item": "milk"}
+    assert list(store.STATE_DIR.glob("add_*.json"))  # what it sent counts as seen

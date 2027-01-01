@@ -26,7 +26,7 @@ import threading
 import time
 from typing import Any
 
-from dedalo import agent_google, agent_wake, compiler, cron, history, netguard, pycompile, runtime, scheduler, store
+from dedalo import agent_google, agent_wake, compiler, cron, history, mcp_server, netguard, pycompile, runtime, scheduler, store
 from dedalo.i18n import tr
 
 log = logging.getLogger("dedalo.agent")
@@ -118,17 +118,24 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "flows: the ones you created, with state, schedule, steps and last error. "
             "others: the rest of the user's flows, only name, state, schedule and how the last run went; you cannot read, change or pause them. "
-            "Those with can_run can be run with flow_run."
+            "Those with can_run can be run with flow_run: arguments is the JSON Schema of what to pass, and sends means that running it also sends or saves."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "flow_run",
-        "description": "Runs now one of the user's flows that flow_list shows with can_run, and returns its result. It only computes it: the flow's own "
-                       "messages are not sent, so tell the user what they asked for. Its schedule does not change.",
-        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False},
-        "annotations": {"readOnlyHint": True},
+        "description": "Runs now one of the user's flows that flow_list shows with can_run, and returns its result. Unless flow_list shows it with "
+                       "sends, it only computes it: the flow's own messages are not sent, so tell the user what they asked for. Its schedule does not change.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "arguments": {"type": "object", "description": "Only for the flows that flow_list shows with arguments, and as their schema says."},
+            },
+            "required": ["name"], "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
     {
         "name": "flow_pause",
@@ -529,6 +536,11 @@ def _seen(f: dict[str, Any]) -> dict[str, Any]:
         out["last_run"] = {"at": _when(runs[0]), "status": runs[0]["status"]}
     if f["agent_access"] == "run" and f.get("enabled"):
         out["can_run"] = True
+        contract = mcp_server.contract(f["id"], store.load_flow(f["id"])) or {}
+        if (contract.get("parameters") or {}).get("properties"):
+            out["arguments"] = contract["parameters"]
+        if contract.get("run_outputs"):
+            out["sends"] = True
     return out
 
 
@@ -561,13 +573,23 @@ def _run(args: dict[str, Any]) -> dict[str, Any]:
     # One answer for all of them: it must not tell which private flows exist.
     if flow is None or flow["created_by"] == store.agent_id() or flow["agent_access"] != "run" or not flow["enabled"]:
         raise FlowError(f"You cannot run '{wanted[:60]}'. flow_list shows with can_run the ones you can")
+    contract = mcp_server.contract(flow["id"], store.load_flow(flow["id"]))
+    payload = args.get("arguments") or {}
+    if contract is None and payload:
+        raise FlowError("This flow takes no arguments")
+    problems = runtime._schema_errors(payload, contract["parameters"]) if contract else []
+    if problems:
+        raise FlowError(f"Invalid arguments: {'; '.join(problems)}"[:1500])
+    # Its output nodes run only if the owner said so in its `input.mcp`, as for any other MCP client.
+    # What it sends then counts as seen: the next scheduled run must not send it again.
+    skip_outputs = not (contract and contract["run_outputs"])
     if not _RUN_LOCK.acquire(blocking=False):  # one at a time: memory is scarce
         raise FlowError("Another flow is running. Try again in a few seconds")
     box: dict[str, Any] = {}
 
     def work() -> None:
         try:
-            box.update(scheduler.run_subflow_sync(flow["id"], payload={}, skip_outputs=True, trigger_type="agent", keep_state=True))
+            box.update(scheduler.run_subflow_sync(flow["id"], payload=payload, skip_outputs=skip_outputs, trigger_type="agent", keep_state=skip_outputs))
         finally:
             _RUN_LOCK.release()
 
