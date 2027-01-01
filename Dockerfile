@@ -68,6 +68,13 @@ ENV PYTHONUNBUFFERED=1 \
 # Copy source code, assigning ownership to the unprivileged user
 COPY --chown=dedalo:dedalo dedalo /app/dedalo
 
+# Precompile bytecode (optimization level 1, matching PYTHONOPTIMIZE=1). PYTHONDONTWRITEBYTECODE is set and the
+# official image ships no .pyc, so without this every start compiles the app, the dependencies and the standard
+# library from source, which costs startup time and resident memory (runtime.py alone is ~470 KB).
+RUN python -m compileall -q -o 1 /app/dedalo /opt/venv/lib \
+    && python -m compileall -q -o 1 -x '/(test|tests|idle_test)/' \
+        "$(python -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')"
+
 # Prepare the data directory with strict permissions
 RUN mkdir -p /app/data && chown -R dedalo:dedalo /app
 
