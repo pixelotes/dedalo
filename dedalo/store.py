@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import time
 import zipfile
@@ -115,6 +116,28 @@ def _flow_group(entry: dict[str, Any], facts: dict[str, Any]) -> str:
     return "auto" if facts["webhook"] or facts.get("telegram") else "manual"
 
 
+# What an external agent can do with a flow it did not create (agent_flows). Each level includes the ones before.
+AGENT_ACCESS = ("private", "visible", "run")
+
+
+def agent_access(meta: dict[str, Any]) -> str:
+    """Access level of a flow. Without one it is `visible`; an unknown one gives no access."""
+    level = meta.get("agent_access") or "visible"
+    return level if level in AGENT_ACCESS else "private"
+
+
+def created_by(meta: dict[str, Any]) -> str:
+    """Who created a flow, the only one who can edit it from outside the editor. `owner`: whoever uses the editor."""
+    if meta.get("created_by"):
+        return str(meta["created_by"])
+    return agent_id() if meta.get("delegated") else "owner"
+
+
+def agent_id() -> str:
+    """The external agent as a creator. The prefix keeps an agent called "owner" away from the owner's flows."""
+    return "agent:" + slug(os.environ.get("DEDALO_AGENT_NAME", "").strip() or "Agent")
+
+
 def list_flows() -> list[dict[str, Any]]:
     """Devuelve la lista de todos los flujos guardados con sus metadatos.
 
@@ -158,6 +181,8 @@ def list_flows() -> list[dict[str, Any]]:
             "enabled": meta.get("enabled", True),
             "updated_at": meta.get("updated_at", int(stamp[0][0] / 1e9)),
             "delegated": bool(meta.get("delegated")),
+            "agent_access": agent_access(meta),
+            "created_by": created_by(meta),
         }
         facts = _graph_facts(p)
         _LIST_CACHE[flow_id] = (stamp, entry, facts)
@@ -312,8 +337,10 @@ def save_flow(
     graph_file.write_text(json.dumps(graph.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
     code_file.write_text(stamped_source, encoding="utf-8")
 
-    # Guardar metadatos. `delegated` (flow created by an external agent) survives a save from the editor
-    delegated = load_meta(s).get("delegated")
+    # Guardar metadatos. `delegated` (flow created by an external agent) survives a save from the editor,
+    # and so does the access level when the caller does not send one.
+    previous = load_meta(s)
+    delegated = previous.get("delegated")
     current_meta = {
         "name": (meta_dict or {}).get("name", s),
         "description": (meta_dict or {}).get("description", ""),
@@ -323,6 +350,11 @@ def save_flow(
     }
     if delegated:
         current_meta["delegated"] = delegated
+    if previous.get("created_by"):
+        current_meta["created_by"] = previous["created_by"]
+    access = agent_access(meta_dict if "agent_access" in (meta_dict or {}) else previous)
+    if access != "visible":
+        current_meta["agent_access"] = access
     meta_file = FLOWS_DIR / f"{s}.meta.json"
     meta_file.write_text(json.dumps(current_meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -484,6 +516,12 @@ def export_all_flows_zip() -> bytes:
     return buf.getvalue()
 
 
+def _imported_meta(flow_id: str, meta: dict[str, Any]) -> dict[str, Any]:
+    """An imported flow is never runnable by the external agent: the owner decides that here, after reading it."""
+    private = "private" in (agent_access(meta), agent_access(load_meta(flow_id)))
+    return {**meta, "agent_access": "private" if private else "visible"}
+
+
 def import_flows_from_zip(zip_bytes: bytes, overwrite: bool = True) -> dict[str, Any]:
     """Importa uno o varios flujos desde un archivo ZIP (o JSON individual) en memoria.
 
@@ -502,7 +540,7 @@ def import_flows_from_zip(zip_bytes: bytes, overwrite: bool = True) -> dict[str,
                 if isinstance(graph_dict, dict) and "nodes" in graph_dict:
                     flow_name = meta_dict.get("name") or graph_dict.get("name") or "flujo-importado"
                     fid = slug(flow_name)
-                    save_flow(fid, graph_dict, meta_dict, force=overwrite)
+                    save_flow(fid, graph_dict, _imported_meta(fid, meta_dict), force=overwrite)
                     sec = _extract_required_secrets(graph_dict)
                     return {
                         "status": "ok",
@@ -586,7 +624,7 @@ def import_flows_from_zip(zip_bytes: bytes, overwrite: bool = True) -> dict[str,
             flow_name = meta_dict.get("name") or graph_dict.get("name") or stem
             fid = slug(stem or flow_name)
 
-            save_flow(fid, graph_dict, meta_dict, force=overwrite)
+            save_flow(fid, graph_dict, _imported_meta(fid, meta_dict), force=overwrite)
             sec = _extract_required_secrets(graph_dict)
             all_required_secrets.update(sec)
             imported.append({"id": fid, "name": flow_name})

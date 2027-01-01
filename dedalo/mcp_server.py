@@ -54,7 +54,6 @@ def contract(flow_id: str, flow_data: dict[str, Any] | None) -> dict[str, Any] |
         "parameters": parameters,
         "output_schema": output_schema,
         "run_outputs": bool(cfg.get("run_outputs", False)),
-        "agent": bool(cfg.get("agent", False)),
         "timeout": timeout,
     }
 
@@ -75,12 +74,9 @@ def contracts() -> dict[str, dict[str, Any]]:
     return found
 
 
-def list_tools(*, agent: bool = False) -> list[dict[str, Any]]:
-    """The served flows. With `agent`, only the ones the owner also offers to the external agent."""
+def list_tools() -> list[dict[str, Any]]:
     tools = []
     for c in contracts().values():
-        if agent and not c["agent"]:
-            continue
         tool: dict[str, Any] = {
             "name": c["name"],
             "description": c["description"],

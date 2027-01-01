@@ -3359,6 +3359,31 @@ function renderFlowInspector(body) {
   enabledGrp.appendChild(enabledInput);
   body.appendChild(enabledGrp);
 
+  // Acceso del agente externo (los flujos que creó él ya son suyos)
+  if (!state.meta.delegated) {
+    const accessGrp = document.createElement('div');
+    accessGrp.className = 'field-group';
+    accessGrp.innerHTML = `<label>${t('inspector.agent_access')}</label>`;
+    const accessSelect = document.createElement('select');
+    ['private', 'visible', 'run'].forEach((level) => {
+      const opt = document.createElement('option');
+      opt.value = level;
+      opt.textContent = t(`inspector.agent_access_${level}`);
+      accessSelect.appendChild(opt);
+    });
+    accessSelect.value = state.meta.agent_access || 'visible';
+    accessSelect.onchange = (e) => {
+      state.meta.agent_access = e.target.value;
+      markDirty();
+    };
+    const accessHelp = document.createElement('span');
+    accessHelp.className = 'field-help';
+    accessHelp.textContent = t('inspector.agent_access_help');
+    accessGrp.appendChild(accessSelect);
+    accessGrp.appendChild(accessHelp);
+    body.appendChild(accessGrp);
+  }
+
   // Presets de periodicidad
   const presetGrp = document.createElement('div');
   presetGrp.className = 'field-group';

@@ -723,7 +723,8 @@ def rss(
         # Guardar nuevos
         state_file.parent.mkdir(parents=True, exist_ok=True)
         try:
-            state_file.write_text(json.dumps(current_guids[:500]), encoding="utf-8")
+            if not getattr(ctx, "keep_state", False):
+                state_file.write_text(json.dumps(current_guids[:500]), encoding="utf-8")
         except Exception:
             pass
 
@@ -1220,7 +1221,6 @@ def mcp_trigger(
     description: str = "",
     parameters: str = "",
     run_outputs: bool = False,
-    agent: bool = False,
     timeout: float = 120.0,
 ) -> NodeResult:
     """Start of a flow served as a tool (MCP server and tool.flow): outputs the call's arguments."""
@@ -9250,7 +9250,8 @@ def diff_data(
     # Guardar foto actual
     try:
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(curr_snapshot, indent=2, default=str), encoding="utf-8")
+        if not getattr(ctx, "keep_state", False):
+            state_file.write_text(json.dumps(curr_snapshot, indent=2, default=str), encoding="utf-8")
     except Exception:
         pass
 

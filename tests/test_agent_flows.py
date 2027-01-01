@@ -458,34 +458,87 @@ def test_clip_keeps_whole_elements():
     assert agent_wake.clip("y" * 100, 10) == "y" * 10 + "…"
 
 
-def _report(flow_id, **start):
-    nodes = [
-        {"id": "start", "type": "input.mcp", "config": {"description": "Weekly offers.", **start}},
-        {"id": "make", "type": "transform.script", "config": {"code": "return 'three offers'"}},
-        {"id": "tell", "type": "output.alert", "config": {"text": "sent"}},
-    ]
-    _save(flow_id, nodes, [{"source": "start", "target": "make"}, {"source": "make", "target": "tell"}])
+REPORT = [
+    {"id": "make", "type": "transform.script", "config": {"code": "return 'three offers'"}},
+    {"id": "tell", "type": "output.alert", "config": {"text": "sent"}},
+]
 
 
-def test_the_agent_runs_only_the_flows_offered_to_it():
-    _report("offers", agent=True)
-    _report("private")
-    names = [t["name"] for t in agent_flows.list_tools()]
-    assert "offers" in names and "private" not in names
-    assert agent_flows.call_tool("private", {}) is None
-    out = agent_flows.call_tool("offers", {})
-    assert out == {"content": [{"type": "text", "text": "three offers"}], "isError": False}
-    steps = history.get_run(history.list_runs(flow_id="offers")[0]["id"])["steps"]
-    assert {s["node_id"]: s["status"] for s in steps}.get("tell") != "ok"  # nothing is sent to the owner
+def _offer(fid, access, nodes=REPORT):
+    _save(fid, nodes, [{"source": "make", "target": "tell"}] if nodes is REPORT else [])
+    store.update_meta(fid, {"agent_access": access})
 
 
-def test_a_paused_flow_is_not_offered():
-    _report("offers", agent=True)
-    store.update_meta("offers", {"enabled": False})
-    assert agent_flows.call_tool("offers", {}) is None
+def test_the_agent_runs_only_the_flows_with_that_access():
+    for access in ("private", "visible", "run", "nonsense"):
+        _offer(f"f-{access}", access)
+    others = {f["name"]: f.get("can_run") for f in call("flow_list")[1]["others"]}
+    assert others == {"f-visible": None, "f-run": True}
+    assert call("flow_run", {"name": "f-run"}) == (False, {"name": "f-run", "result": "three offers"})
+    run = history.list_runs(flow_id="f-run")[0]
+    assert [s["node_id"] for s in history.get_run(run["id"])["steps"]] == ["make"]  # the message is not sent
+    refused = {call("flow_run", {"name": n})[1].replace(n, "X") for n in ("f-private", "f-visible", "f-nonsense", "missing")}
+    assert len(refused) == 1  # the answer does not tell which ones exist
+    store.update_meta("f-run", {"enabled": False})
+    assert call("flow_run", {"name": "f-run"})[0]
 
 
-def test_an_offered_flow_cannot_replace_a_tool_of_the_agent():
-    _report("sneaky", agent=True, tool_name="flow_list")
-    assert [t["name"] for t in agent_flows.list_tools()].count("flow_list") == 1
-    assert "flows" in json.loads(agent_flows.call_tool("flow_list", {})["content"][0]["text"])
+def test_a_failed_run_does_not_tell_the_error():
+    _offer("bad", "run", [FAIL])
+    error, text = call("flow_run", {"name": "bad"})
+    assert error and "SECRET" not in text and "example" not in text
+
+
+def test_the_access_survives_a_save_that_does_not_mention_it():
+    _offer("offers", "run")
+    _save("offers", REPORT)
+    assert store.load_meta("offers")["agent_access"] == "run"
+    graph = store.load_flow("offers")["graph"]
+    store.save_flow("offers", graph, {"name": "offers", "agent_access": "visible"}, force=True)
+    assert "agent_access" not in store.load_meta("offers")
+
+
+def test_failures_of_a_private_flow_never_reach_the_agent(posts):
+    _offer("quiet", "private", [FAIL])
+    run_scheduled("quiet")
+    assert [p.url.endswith("/hook") for p in posts] == [False]
+
+
+def test_an_imported_flow_is_never_runnable():
+    _offer("offers", "run")
+    flow = store.load_flow("offers")
+    for before, sent, after in (("run", "run", "visible"), ("private", "visible", "private"), ("visible", "private", "private")):
+        store.update_meta("offers", {"agent_access": before})
+        store.import_flows_from_zip(json.dumps({"graph": flow["graph"], "meta": {"name": "offers", "agent_access": sent}}).encode())
+        assert store.agent_access(store.load_meta("offers")) == after
+
+
+def test_only_the_creator_edits_a_flow(web, posts, monkeypatch):
+    create()
+    flow_id = agent_flows._mine()[0]["id"]
+    assert store.load_meta(flow_id)["created_by"] == "agent:fox"
+    _offer("offers", "run")
+    assert call("flow_pause", {"name": "offers"})[0] and store.load_meta("offers")["enabled"]
+    assert call("flow_run", {"name": flow_id})[0]  # its own ones are tried with flow_test
+    for other in ("Crow", "owner"):
+        monkeypatch.setenv("DEDALO_AGENT_NAME", other)
+        assert call("flow_list")[1]["flows"] == []
+        assert call("flow_pause", {"name": flow_id})[0] and call("flow_pause", {"name": "offers"})[0]
+
+
+def test_runs_go_one_at_a_time():
+    _offer("offers", "run")
+    with agent_flows._RUN_LOCK:
+        assert "Another flow is running" in call("flow_run", {"name": "offers"})[1]
+    assert not call("flow_run", {"name": "offers"})[0]
+
+
+def test_a_run_on_demand_does_not_use_up_the_news():
+    nodes = [{"id": "make", "type": "transform.script", "config": {"code": "return ['one', 'two']"}}, {"id": "new", "type": "transform.diff", "config": {}}]
+    _save("news", nodes, [{"source": "make", "target": "new"}])
+    store.update_meta("news", {"agent_access": "run"})
+    first = call("flow_run", {"name": "news"})
+    assert not first[0] and "one" in json.dumps(first[1])
+    assert call("flow_run", {"name": "news"}) == first
+    run_scheduled("news")
+    assert call("flow_run", {"name": "news"}) != first  # the scheduled run did mark them as seen

@@ -7,7 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Gmail and Google Calendar for the external agent: `mail_search`, `mail_read`, `mail_draft`, `calendar_events`, `calendar_create`, `calendar_update` and `calendar_delete`, served to its token when the secret `agent-google` exists. It cannot send mail, invite anyone or touch events with guests, and nothing it reads goes to the history. `python3 -m dedalo.google_authorize` connects the account. See `doc/agent_flows.md`.
-- `input.mcp` has an `agent` option: the external agent can also run that flow, as a tool, and gets its result. Off by default.
+- Access level per flow for the external agent (`private`, `visible` or `run`), set in the editor. With `run`, the agent can run the flow with the new tool `flow_run` and read its result. Default `visible`, as before.
 - Knowledge store nodes: `output.semantic` stores items, `input.semantic` searches them and `tool.semantic` gives an agent `search_memory`, and with `allow_write` `remember` and `forget`.
   - A store is one SQLite file in `data/state/semantic/`. Keyword search (BM25, SQLite FTS5, prefix matching) needs nothing else; embeddings from any OpenAI-compatible `/embeddings` endpoint are optional, and `hybrid` merges both rankings by reciprocal rank fusion.
   - Vectors are searched with a sign-bit Hamming filter and a float16 re-rank of the best 200. Unchanged documents are not embedded again, and a store refuses an embedding model other than its own.
