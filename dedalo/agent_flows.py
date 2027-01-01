@@ -9,6 +9,7 @@ address or another chat.
   and the approval is tied to that exact content.
 - The agent can only change, pause and resume the flows it created (metadata `delegated`). Of the others it
   sees the name, the schedule and whether they are on and went well: never their contents or their errors.
+  The owner sets each one's access (metadata `agent_access`): `private` hides it and `run` lets the agent run it.
 - Their requests only reach public web sites (`FlowContext.public_only`, see netguard).
 """
 
@@ -34,6 +35,9 @@ MAX_FLOWS = 30
 MAX_PENDING = 5
 MAX_STEPS = 12
 MIN_INTERVAL_MIN = 15
+MAX_RESULT = 30_000
+RUN_TIMEOUT = 90.0
+_RUN_LOCK = threading.Lock()
 MAX_SUMMARY = 3500  # the whole flow must fit in one Telegram message: nothing is approved unseen
 CALLBACK_PREFIX = "agentflow:"
 
@@ -113,9 +117,17 @@ TOOLS: list[dict[str, Any]] = [
         "name": "flow_list",
         "description": (
             "flows: the ones you created, with state, schedule, steps and last error. "
-            "others: the rest of the user's flows, only name, state, schedule and how the last run went; you cannot read, change or pause them."
+            "others: the rest of the user's flows, only name, state, schedule and how the last run went; you cannot read, change or pause them. "
+            "Those with can_run can be run with flow_run."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "flow_run",
+        "description": "Runs now one of the user's flows that flow_list shows with can_run, and returns its result. It only computes it: the flow's own "
+                       "messages are not sent, so tell the user what they asked for. Its schedule does not change.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
@@ -400,7 +412,7 @@ def _summary(spec: dict[str, Any], *, replaces: bool) -> str:
 
 
 def _mine() -> list[dict[str, Any]]:
-    return [f for f in store.list_flows() if f.get("delegated")]
+    return [f for f in store.list_flows() if f["created_by"] == store.agent_id()]
 
 
 def _find(name: Any) -> str:
@@ -487,7 +499,7 @@ def _create(args: dict[str, Any]) -> dict[str, Any]:
             store.update_meta(flow_id, {**meta, "delegated": {"spec": spec}})
         store.save_flow(flow_id, graph, meta, force=True)
         request = {"nonce": nonce, "fingerprint": _fingerprint(flow_id), "at": int(time.time())}
-        store.update_meta(flow_id, {"delegated": {"spec": spec, "approved": "", "pending": request}})
+        store.update_meta(flow_id, {"delegated": {"spec": spec, "approved": "", "pending": request}, "created_by": store.agent_id()})
     failed = agent_wake.tell_owner(text, [[
         {"text": tr("✅ Approve"), "callback_data": f"{CALLBACK_PREFIX}{nonce}:y"},
         {"text": tr("❌ Reject"), "callback_data": f"{CALLBACK_PREFIX}{nonce}:n"},
@@ -509,17 +521,26 @@ def _when(run: dict[str, Any]) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(run.get("started_at") or 0)))
 
 
+def _seen(f: dict[str, Any]) -> dict[str, Any]:
+    """What is told of a flow to who did not create it. Field by field: nothing else leaves here, not even the text of an error."""
+    out: dict[str, Any] = {"name": str(f["name"])[:120], "state": "on" if f.get("enabled") else "off", "schedule": f["schedule"]}
+    runs = history.list_runs(flow_id=f["id"], limit=1)
+    if runs:
+        out["last_run"] = {"at": _when(runs[0]), "status": runs[0]["status"]}
+    if f["agent_access"] == "run" and f.get("enabled"):
+        out["can_run"] = True
+    return out
+
+
 def _list(_args: dict[str, Any]) -> dict[str, Any]:
     out, others = [], []
     for f in store.list_flows():
-        runs = history.list_runs(flow_id=f["id"], limit=1)
-        if not f.get("delegated"):
-            # Field by field: nothing else of the user's flows leaves here, not even the text of an error.
-            other = {"name": str(f["name"])[:120], "state": "on" if f.get("enabled") else "off", "schedule": f["schedule"]}
-            if runs:
-                other["last_run"] = {"at": _when(runs[0]), "status": runs[0]["status"]}
-            others.append(other)
+        if f["created_by"] != store.agent_id():
+            if f["agent_access"] == "private":
+                continue
+            others.append(_seen(f))
             continue
+        runs = history.list_runs(flow_id=f["id"], limit=1)
         delegated = store.load_meta(f["id"]).get("delegated") or {}
         spec = delegated.get("spec") or {}
         item = {
@@ -532,6 +553,33 @@ def _list(_args: dict[str, Any]) -> dict[str, Any]:
             item["last_run"] = {"at": _when(runs[0]), "errors": errors}
         out.append(item)
     return {"flows": out, "others": others}
+
+
+def _run(args: dict[str, Any]) -> dict[str, Any]:
+    wanted = str(args.get("name") or "").strip()
+    flow = next((f for f in store.list_flows() if wanted in (f["id"], f["name"])), None)
+    # One answer for all of them: it must not tell which private flows exist.
+    if flow is None or flow["created_by"] == store.agent_id() or flow["agent_access"] != "run" or not flow["enabled"]:
+        raise FlowError(f"You cannot run '{wanted[:60]}'. flow_list shows with can_run the ones you can")
+    if not _RUN_LOCK.acquire(blocking=False):  # one at a time: memory is scarce
+        raise FlowError("Another flow is running. Try again in a few seconds")
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            box.update(scheduler.run_subflow_sync(flow["id"], payload={}, skip_outputs=True, trigger_type="agent", keep_state=True))
+        finally:
+            _RUN_LOCK.release()
+
+    # The flow cannot be killed: past the timeout the agent gets an error and the thread finishes alone.
+    thread = threading.Thread(target=work, name=f"dedalo-run-{flow['id']}", daemon=True)
+    thread.start()
+    thread.join(RUN_TIMEOUT)
+    if thread.is_alive():
+        raise FlowError(f"The flow did not finish in {int(RUN_TIMEOUT)} s")
+    if box.get("status") != "ok":
+        raise FlowError("The flow failed. The user can see why in Dédalo's history")
+    return {"name": flow["name"], "result": agent_wake.clip(box.get("data"), MAX_RESULT)}
 
 
 def _pause(args: dict[str, Any]) -> dict[str, Any]:
@@ -624,7 +672,7 @@ def _test(args: dict[str, Any]) -> dict[str, Any]:
         runtime.compact_memory()
 
 
-_HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "flow_pause": _pause, "flow_resume": _resume,
+_HANDLERS = {"flow_test": _test, "flow_create": _create, "flow_list": _list, "flow_run": _run, "flow_pause": _pause, "flow_resume": _resume,
              "owner_message": _message}
 
 

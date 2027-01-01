@@ -723,7 +723,8 @@ def rss(
         # Guardar nuevos
         state_file.parent.mkdir(parents=True, exist_ok=True)
         try:
-            state_file.write_text(json.dumps(current_guids[:500]), encoding="utf-8")
+            if not getattr(ctx, "keep_state", False):
+                state_file.write_text(json.dumps(current_guids[:500]), encoding="utf-8")
         except Exception:
             pass
 
@@ -9249,7 +9250,8 @@ def diff_data(
     # Guardar foto actual
     try:
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(curr_snapshot, indent=2, default=str), encoding="utf-8")
+        if not getattr(ctx, "keep_state", False):
+            state_file.write_text(json.dumps(curr_snapshot, indent=2, default=str), encoding="utf-8")
     except Exception:
         pass
 

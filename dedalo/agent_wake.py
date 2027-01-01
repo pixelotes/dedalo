@@ -203,7 +203,7 @@ def relay(name: str, text: str) -> str:
 def is_private(flow_id: str, _seen: frozenset[str] = frozenset()) -> bool:
     """Whether a flow handles personal data, by itself or through the flows it calls."""
     listed = {store.slug(f) for f in re.split(r"[,\s;]+", os.environ.get("DEDALO_AGENT_PRIVATE_FLOWS", "")) if f}
-    if flow_id in listed:
+    if flow_id in listed or store.agent_access(store.load_meta(flow_id)) == "private":
         return True
     nodes = ((store.load_flow(flow_id) or {}).get("graph") or {}).get("nodes")
     if not isinstance(nodes, list):

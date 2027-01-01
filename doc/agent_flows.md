@@ -15,6 +15,7 @@ agent ── /mcp (its own token) ──▶ flow_create ──▶ saved, off ─
 | `flow_test` | Runs some steps now, without saving or sending anything, and shows what each one returns. For a page without a working selector, it lists the repeated elements. |
 | `flow_create` | Saves a flow, off, and asks the owner for approval. The same name replaces the earlier version, which needs approval again. |
 | `flow_list` | Its flows: state, schedule, steps and last error. Of the other flows, in `others`: name, on or off, schedule, and the time and status of the last run. |
+| `flow_run` | Runs now a flow of yours with access `run` and returns its result. The flow's `output.*` nodes are skipped. |
 | `flow_pause`, `flow_resume` | Only its own flows; it can resume only the version the owner approved. |
 | `owner_message` | Plain text to the owner's chat, signed with the agent's name. For agents whose answer to a webhook goes nowhere. |
 
@@ -28,6 +29,20 @@ A flow is a list of steps:
 | `list`, `merge`, `changes` | `transform.array_ops`, `transform.merge`, `transform.diff` |
 
 `deliver` says where the results go: `user` (Telegram, no model involved), `agent` (wakes it with the data and its own instructions) or `both`. Nothing is sent when there are no results.
+
+## Access to your own flows
+
+Each flow you create has a level, in the editor (flow settings, *External agent*) or as `agent_access` in its metadata:
+
+| Level | What the agent can do |
+| --- | --- |
+| `private` | Nothing: `flow_list` does not show it and its failures never reach the agent. |
+| `visible` (default) | See its name, schedule, whether it is on and how the last run went. |
+| `run` | Also run it with `flow_run` while it is on, and read the result. |
+
+No level lets it read or change a flow of yours: outside the editor, a flow is edited only by who created it (`created_by` in its metadata: `owner`, or `agent:<name>`), and the agent needs your approval for its own. If you change `DEDALO_AGENT_NAME`, the flows created from then on belong to the new name.
+
+Runs are one at a time and wait 90 seconds at most. `flow_run` skips the `output.*` nodes and does not mark news as seen, so the next scheduled run still reports them. What other nodes do is not skipped: an `input.http_call` with POST is sent. An imported flow is never runnable until you say so here; `private` is kept.
 
 ## Limits
 

@@ -28,6 +28,7 @@ class FlowContext:
     run_id: str = ""  # run en curso en el historial: los sub-flujos lo enlazan como padre
     stack: tuple[str, ...] = ()  # cadena de flujos que han llamado a este (detección de ciclos)
     public_only: bool = False  # created by an external agent: its requests only reach public sites
+    keep_state: bool = False  # run on demand: what it reads does not count as seen for the next scheduled run
 
 
 SUBFLOW_MAX_DEPTH = 3
@@ -107,6 +108,7 @@ def run_subflow_sync(
     parent: Any = None,
     skip_outputs: bool = True,
     trigger_type: str = "subflow",
+    keep_state: bool = False,
 ) -> dict[str, Any]:
     """Ejecuta un flujo como sub-flujo y devuelve {status, data, error, errors, duration, run_id}.
 
@@ -140,7 +142,8 @@ def run_subflow_sync(
         trigger_type=f"{trigger_type}:{parent_run}" if parent_run else trigger_type,
     )
     delegated = bool((flow_data.get("meta") or {}).get("delegated"))
-    ctx = FlowContext(flow_name=fid, payload=payload, run_id=run_id, stack=chain, public_only=delegated)
+    ctx = FlowContext(flow_name=fid, payload=payload, run_id=run_id, stack=chain, public_only=delegated,
+                      keep_state=keep_state or bool(getattr(parent, "keep_state", False)))
     ns: dict[str, Any] = {}
     t0 = time.time()
     try:
